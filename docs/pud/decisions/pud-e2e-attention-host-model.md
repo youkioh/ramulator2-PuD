@@ -270,6 +270,81 @@ host_qkv(HOST) -> transpose -> wr_kv_append
   manifest and controller/frontend counts or phase statistics and writes a
   per-run record `pud-du-sim` v1 that the WU4.2 runner wraps.
 
+*Composer, host model, metrics, runner (Phase 4, 2026-11-20):*
+
+- *Host accumulation term* (deviation-free addition to §5). §5 charges score
+  and context accumulation 0 extra DRAM bytes, which is kept (the read-back
+  bytes are simulated as RD and are not counted twice). With only the
+  memory-bound term, accumulation would cost zero time, which hides the
+  `k`/`(d,u)` trade-off the sweep studies (a smaller `d` means more partial
+  sums to add). A compute term is therefore added: per step,
+  `t_acc = host_adds * C_sys / host_accumulate_rate`, with `host_adds` the W
+  §12 counts (`G*L*(128/d_s-1)` Score and `G*128*(L/d_c-1)` Context adds per
+  instance) and `host_accumulate_rate = 1024` adds/ns per socket **[A]**
+  (32 cores x 2 GHz x one 16-lane FP32 add per cycle, FP8 decode not
+  separately charged; 0 disables the term). Score accumulation is part of
+  `host_softmax`, Context accumulation of `host_proj`; both are reported as
+  the separate latency category `host_accumulation` (the other host time is
+  `host_compute`). The processor-only baseline keeps §7 (memory-bound, no
+  compute); `baseline_compute = "accumulate_rate"` charges its Score and
+  Context MACs (`n_inst*G*L*128` each) at the same rate for sensitivity. The
+  default asymmetry is conservative for PuD.
+- *Host phase cycles.* Each component (`qkv_weights`, `score_accumulation`,
+  `softmax_elementwise`, `context_accumulation`, `projection_weights`) is
+  converted with `ceil(t/tCK)` separately; a phase's HOST cycles are their sum,
+  so the breakdown splits exactly. Weight bytes use the shape's own
+  `G = H_q/H_kv` (matching the manifest's layer FLOPs); accumulation and
+  softmax counts use the simulated layout, so scaled-down runs keep full-size
+  weight phases. All parameters, defaults, labels, and sources are one table
+  (`tools/pud_du_generator/host_model.py` `HOST_DEFAULTS`) exported into every
+  result; `C_sys` is the same value that sets `n_inst`.
+- *Host energy.* `T_active` = cycles of host, WR and RD phases (transposes are
+  0); processor-only: the whole step.
+- *Energy scopes.* `core` = the plugin's total DRAM energy of the simulated
+  step (dynamic incl. I/O, background, refresh; background accrues during
+  host phases too); `layer` = `core + host_traffic_dram_analytical`;
+  `*_with_host` add `E_host`; `*_upper` use the linear `k` scaling. FLOPS/J is
+  reported for each of the eight. System average power =
+  `C_sys*(layer + E_host)/T_step` (and without host); system peak per window =
+  `C_sys*DIMM peak + P_active`; DIMM peaks are compared with both envelopes as
+  ratios.
+- *Per-phase attribution and bus utilization.* The window trace uses
+  `trace_window_ck = 256` **[P]**; a window with `start_cycle s` and `n`
+  cycles covers ticks `[s-1, s-1+n)` and is prorated onto phases by overlap;
+  the commands of windows straddling a phase edge are reported as the
+  attribution uncertainty. Bus utilization = every issued command the plugin
+  counts (REFab included) / cycles, overall and per phase; flagged when the
+  overall or any phase value exceeds 0.7.
+- *Cross-check.* Transfer bytes are the useful simulated WR/RD bytes; the
+  result also reports simulated transfer time and `bytes/BW_peak` over it
+  (achieved streaming efficiency).
+- *Predictor (§6a).* Per distinct `(opcode, operand count, k)` of the
+  programs, one request alone on row-set 0 without refresh gives its latency
+  (phase end) and issued-command count, cached in `<root>/primitive_costs.json`.
+  A PuD phase is `max(max row-sets per Bank x program latency, row-sets x
+  program commands x 1 CK)`. `predict_candidates` ranks every feasible
+  `(d,u)` (with `(d_c,u_c) = (d_s,u_s)`) for the Phase-5 selection.
+- *Processor-only simulated baseline (§7).* K then V in a horizontal layout,
+  V starting at the next 8 KiB row; row `r` of the stream is flat Bank
+  `r mod 16`, Bank row `r div 16` (consecutive rows interleave Banks); each
+  row is one whole-row RD record; the K/V append is 2 bursts per instance and
+  tensor at token `L-1`. Same host model, energy model, refresh and
+  `write_completion_delay`. It does not depend on `(d,u)`, `k`, format or
+  arithmetic variant and is cached once per shape and host/energy
+  configuration. `--baseline simulated` also reports the analytical one.
+- *Prior-art total.* Request counts `(type, k, destinations)` come from the
+  programs (equal to parsing the trace); the CACTI total is reported beside
+  the plugin's PuD dynamic and `dynamic_comparable` energies.
+- *Result and cache.* `tools/pud_du_generator/e2e.py` `compose`, runner
+  `experiments/pud_e2e_attention.py`. Result `pud-e2e-result` v1 per run
+  directory `<root>/<shape>-<format>-<variant>-du<d>x<u>-k<k>-<key>` with
+  `result.json` and a one-row `result.csv`; the key hashes the complete
+  configuration (shape dims, sizes, format, `(d_s,u_s,d_c,u_c)`, `k`, ideal
+  flag, arithmetic variant, transfer granularity, refresh, host and energy
+  parameters, trace window, baseline/predictor options, model version). The
+  trace is deleted after a run unless kept; stats, manifest, energy record
+  and window trace stay.
+
 Rationale
 
 - Simulated transfers capture Bank-scope blocking, row-buffer behavior,
@@ -313,8 +388,9 @@ Evidence
 
 Open issues
 
-- Host power, `C_sys`, `eta_mem`, weight precision, and the 70B batch are
-  assumptions; no host part is specified.
+- Host power, `C_sys`, `eta_mem`, weight precision, the 70B batch, and the
+  host accumulation rate are assumptions; no host part is specified. Host
+  accumulation is not overlapped with read-back (strict phases).
 - Host-op DRAM traffic (weights) is analytical: it is absent from the
   simulated timeline (no contention, background stays precharged during host
   phases), and its energy is the offline `host_traffic_dram_analytical`
