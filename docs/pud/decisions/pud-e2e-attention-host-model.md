@@ -345,6 +345,30 @@ host_qkv(HOST) -> transpose -> wr_kv_append
   trace is deleted after a run unless kept; stats, manifest, energy record
   and window trace stay.
 
+*Validation and sweep (Phase 5, 2026-11-20):*
+
+- *Fair burst admission (frontend fix).* A rejected WR/RD burst send now
+  keeps its chain's turn (front of the ready order) instead of re-entering
+  the back. Before, with a full controller queue the retry rotation
+  phase-locked to the 4-CK service period: with two Bank chains one chain won
+  every freed slot, the other starved, and the survivor's same-Bank-group RDs
+  ran at `nCCDL` (a 1 MiB two-Bank whole-row stream took 5.17 CK/burst instead
+  of 4.18). This realizes the "round-robin per accepted burst" of the
+  admission rule above; version-1/2 paths and PuD requests are unchanged.
+  `MODEL_VERSION` `phase5-1` invalidates earlier cached results.
+- *Record order stays instance order* (writer rule above). With few Banks the
+  instance-major order reopens every 8 KiB row once per instance, and the
+  per-record completion barrier exposes the row switch; Phase 5 quantifies it
+  with the opt-in `transfer_order = "row"` (records of a Bank chain sorted by
+  Bank row and burst) and reports it as a sensitivity, not as the default.
+- *Sensitivity seams.* `make_config(transfer_order=..., controller=...)`
+  (runner `--transfer-order`, `--salp-penalty`); `controller` admits only
+  `pud_salp_local_edge_penalty`. Both enter a configuration only when they
+  differ from the default, so default cache keys are unchanged.
+- *Loads.* Heavier resident loads than the W §9 slice are modeled as a larger
+  batch (`B x n`, so `n_inst x n`) with full-size weight phases, or a longer
+  `L`; the sweep driver is `experiments/pud_e2e_results/sweep.py`.
+
 Rationale
 
 - Simulated transfers capture Bank-scope blocking, row-buffer behavior,

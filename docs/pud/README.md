@@ -96,12 +96,16 @@ energy and end-to-end snapshots are:
 - [circuit-change-free PuD gap](references/investigations/2026-11-20-circuit-change-free-pud-gap.md)
 - [corrected FP8 arithmetic cost](references/investigations/2026-11-20-fp8-corrected-arithmetic-cost.md)
   (opt-in corrected FP8 ADD/MUL levels; exploration, not a decision)
+- [e2e attention latency/energy results](references/investigations/2026-11-20-e2e-attention-energy-results.md)
+  (Phase-5 sweep: `k = 1` vs PAGE `k`, (d,u) decomposition, energy, peak
+  power, validations; data and scripts in `experiments/pud_e2e_results/`)
 
 ## Plans (`plans/`)
 
-Active: [pud-energy-e2e-implementation-plan](plans/pud-energy-e2e-implementation-plan.md)
+No active plan. The most recent completed plan is
+[pud-energy-e2e-implementation-plan](plans/completed/pud-energy-e2e-implementation-plan.md)
 — energy plugin, `k`-subarray substrate, `PUD_TRACE 3`, d/u generator, and the
-e2e attention experiments.
+e2e attention experiments (Phases 1–5).
 
 Completed plans are historical records in
 [`plans/completed/`](plans/completed/); source code takes precedence over

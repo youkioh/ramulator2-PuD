@@ -1,30 +1,36 @@
 # Energy and end-to-end attention: implementation plan
 
-Status: Active (2026-11-20). Branch: `feature/pud-energy-e2e`. One commit per
-Phase on that branch (work units may commit separately inside a Phase).
+Status: Completed (2026-11-20). Branch: `feature/pud-energy-e2e`. Phases 1–5
+are done; Phase 5 results are in the
+[e2e attention results report](../../references/investigations/2026-11-20-e2e-attention-energy-results.md)
+(scripts and data in `experiments/pud_e2e_results/`). Phase-5 refinements
+(fair v3 burst admission fix, sensitivity seams, load definitions) are
+recorded in [pud-e2e-attention-host-model](../../decisions/pud-e2e-attention-host-model.md)
+§10. This plan is a historical artifact; source code and the decisions take
+precedence over its statements.
 
 ## Authority and context recovery
 
 Read in this order; this plan repeats only the contracts needed to implement
 and test.
 
-1. [`AGENTS.md`](../../../AGENTS.md) working rules.
+1. [`AGENTS.md`](../../../../AGENTS.md) working rules.
 2. Proposed decisions (delegated by the user on 2026-11-20; implement them as
    written, record any deviation as a question, do not silently change them):
-   - [pud-fullrow-salp-du-workload](../decisions/pud-fullrow-salp-du-workload.md)
+   - [pud-fullrow-salp-du-workload](../../decisions/pud-fullrow-salp-du-workload.md)
      — full-row PRADA path, `k` subarray sets, d/u layouts (**W**).
-   - [pud-energy-power-model](../decisions/pud-energy-power-model.md) —
+   - [pud-energy-power-model](../../decisions/pud-energy-power-model.md) —
      `PuDEnergy` plugin, constants, peak power (**E**).
-   - [pud-e2e-attention-host-model](../decisions/pud-e2e-attention-host-model.md)
+   - [pud-e2e-attention-host-model](../../decisions/pud-e2e-attention-host-model.md)
      — `PUD_TRACE 3`, host model, phases, baselines, scale-down (**H**).
 3. Accepted decisions they build on (unchanged):
-   [pud-prada-commands-and-timing](../decisions/pud-prada-commands-and-timing.md),
-   [mimdram-execution-and-timing](../decisions/mimdram-execution-and-timing.md),
-   [mimdram-geometry-and-placement](../decisions/mimdram-geometry-and-placement.md),
-   [pud-operation-physical-lowering](../decisions/pud-operation-physical-lowering.md),
-   [pud-multistandard-substrate](../decisions/pud-multistandard-substrate.md).
+   [pud-prada-commands-and-timing](../../decisions/pud-prada-commands-and-timing.md),
+   [mimdram-execution-and-timing](../../decisions/mimdram-execution-and-timing.md),
+   [mimdram-geometry-and-placement](../../decisions/mimdram-geometry-and-placement.md),
+   [pud-operation-physical-lowering](../../decisions/pud-operation-physical-lowering.md),
+   [pud-multistandard-substrate](../../decisions/pud-multistandard-substrate.md).
 4. Background only when needed: the eight `2026-11-20-*` reports in
-   [`references/investigations/`](../references/investigations/).
+   [`references/investigations/`](../../references/investigations/).
 
 Build: `./build.sh` (or `cd build && cmake .. && make -j`). Python component
 wrappers are generated from `RAMULATOR_PARSE_PARAM`: run
