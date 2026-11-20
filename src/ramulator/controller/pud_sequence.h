@@ -78,7 +78,10 @@ bool check_pud_occurrence_timing(
     const PuDMovementTimingConstraints& constraints);
 // PuD dispatch interprets binding-selected local edges against this Request's
 // occurrence history. Device must not also publish them into shared history.
-bool check_pud_local_timing(const Request& req, Clk_t clk, const DRAMSpec& spec);
+// set_edge_penalty is added to every such edge when the Request is a lockstep
+// subarray set (subarray_count > 1); it never applies to k = 1.
+bool check_pud_local_timing(const Request& req, Clk_t clk, const DRAMSpec& spec,
+                            Clk_t set_edge_penalty = 0);
 const char* pud_occurrence_role_name(PuDOccurrenceRole role);
 
 }  // namespace Ramulator

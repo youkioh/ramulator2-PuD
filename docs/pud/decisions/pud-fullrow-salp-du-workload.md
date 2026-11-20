@@ -196,6 +196,29 @@ The Llama 3.1 70B batch is not in the slides; 16 is an assumption.
   them and does not change their outputs. The Accepted no-SALP rules continue
   to govern every `k = 1` request and every existing path.
 
+**12. Implementation notes / refinements** ([P], Phase 1, 2026-11-20)
+
+- Geometry vs. policy: `LocationResolver::resolve` rejects `k < 1` and
+  `s0 + k > subarrays_per_bank` at construction (a region outside the Bank has
+  no cells). Power of two, alignment, shared `(bank, s0, k)`, compute-only,
+  full mat range, and the cap are checked at controller ingress
+  (`validate_pud_placement`, `subarray_set_cap` argument; default 1).
+- Cell enumeration of a `k`-set region is subarray-major: index `i` maps to
+  subarray `s0 + i div n1` and the `k = 1` cell `i mod n1` (`n1` = one-subarray
+  cell count), matching the §7 bitline order.
+- The penalty applies only to Request-local edges checked by
+  `check_pud_local_timing` (every predecessor-to-next edge of the invocation);
+  terminal recovery (`nRP`) and shared Channel timing are unchanged. For the
+  adjacent-occurrence chain this adds `p * (sequence_length - 1)` CK
+  (MAJ3: `66 + 3p`).
+- With `pud_subarray_set_ideal = true` the cap is
+  `rows_per_bank / rows_per_subarray` of the installed placement profile and
+  `pud_subarray_set_max` is ignored. Both parameters and
+  `pud_salp_local_edge_penalty` are parsed in `ControllerBase::init_base`
+  (every controller); invalid values are rejected at construction.
+- The command trace (CmdTraceRecorder) records the first subarray's row; `k`
+  is read from `Request::pud_locations->operands[0].location.origin.subarray_count`.
+
 Rationale
 
 - Full-row PRADA is the strongest reading of "no circuit change" that the

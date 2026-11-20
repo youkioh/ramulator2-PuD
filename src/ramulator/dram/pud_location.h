@@ -99,11 +99,15 @@ struct CellID {
 // Explicit physical layout union: one bank/subarray row, a contiguous mat range,
 // and either whole mat-rows or one ordered group per mat. No scalar anchor is
 // invented for a region, and resolving a bit never implicitly widens its extent.
+// subarray_count k > 1 denotes PAGE-style lockstep same-offset activation of
+// local_row in subarrays {subarray, ..., subarray+k-1} by one command
+// (pud-fullrow-salp-du-workload §3). It is never a set of independent rows.
 struct LayoutRegion {
   BankIdentity bank;
   int subarray, local_row;
   MatRange mats;
   std::optional<Group> group;
+  int subarray_count = 1;
 };
 
 struct MappingContext {
@@ -198,6 +202,8 @@ class LocationResolver {
   ResolvedRegion burst_footprint(ExternalLocation location) const;
   ResolvedRegion compute_footprint(ExternalRow row, MatRange mats) const;
   ResolvedRegion compute_footprint(ExternalRow row, FullMatTag) const;
+  // Lockstep k-subarray set starting at row's subarray; k = 1 is the overload above.
+  ResolvedRegion compute_footprint(ExternalRow row, MatRange mats, int subarray_count) const;
   // Ordered LC endpoint or singleton GB endpoint; Request validation checks pairs.
   ResolvedRegion group_footprint(ExternalRow row, MatRange mats, Group group) const;
   // Whole mat-rows have no burst selector (-1 in the command projection).

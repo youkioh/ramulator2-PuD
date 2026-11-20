@@ -168,6 +168,9 @@ class DRAMDevice {
   // Actual occupancy, keyed by binding-provided shared resources. These do not
   // replace conventional controller bus/edge arbitration.
   const PuDBinding* m_pud_binding = nullptr;
+  // Controller-configured CK added to every invocation-local PuD edge of a
+  // lockstep subarray-set request (k > 1); 0 keeps k = 1 timing.
+  Clk_t m_pud_salp_local_edge_penalty = 0;
   std::map<int, Clk_t> m_pud_resource_ready, m_command_resource_ready;
   bool pud_resources_ready(int command, Clk_t clk, bool conventional) const;
   void record_pud_resources(int command, Clk_t clk, bool conventional);

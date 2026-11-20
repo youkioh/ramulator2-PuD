@@ -37,6 +37,7 @@ inline nb::dict located_snapshot(const Request& req, bool cells) {
       coordinates.insert(coordinates.end(), {o.subarray, o.local_row});
       item["origin"] = coordinates;
       item["range"] = std::vector<int>{o.mats.first, o.mats.last};
+      item["subarray_count"] = o.subarray_count;
       item["group"] = o.group ? nb::cast(o.group->value) : nb::none();
       item["burst"] = region.burst ? nb::cast(region.burst->value) : nb::none();
       item["cell_count"] = region.cell_count;
@@ -61,7 +62,7 @@ inline Request located_request(const LocationResolverUnderTest& fixture, int typ
     for (auto [key, unused] : d) {
       auto name = nb::cast<std::string>(key);
       if (name != "kind" && name != "row" && name != "range" && name != "target" &&
-          name != "group" && name != "column") {
+          name != "group" && name != "column" && name != "subarray_count") {
         throw std::invalid_argument("unsupported region descriptor");
       }
     }
@@ -100,6 +101,13 @@ inline Request located_request(const LocationResolverUnderTest& fixture, int typ
     auto region = full_mat
         ? fixture.resolver()->compute_footprint(fixture.row(row), PuD::FULL_MAT)
         : fixture.region(kind, row, mats[0], mats[1], group);
+    // Optional lockstep subarray-set size k (production default 1). Applied
+    // to any region kind so that validation, not construction, owns policy.
+    if (d.contains("subarray_count")) {
+      auto origin = region.origin;
+      origin.subarray_count = nb::cast<int>(d["subarray_count"]);
+      region = fixture.resolver()->resolve(origin);
+    }
     operands.push_back(fixture.resolver()->pair(std::move(region), column));
   }
   Request req(fixture.resolver(), std::move(operands), type);
@@ -995,6 +1003,9 @@ inline void bind_pud_request_harness(nb::module_& m) {
   nb::class_<Request>(m, "_LocatedRequest")
       .def("copy", [](const Request& req) { return Request(req); })
       .def("snapshot", &located_snapshot, nb::arg("cells") = false)
+      .def("conflicts", [](const Request& a, const Request& b) {
+        return a.pud_locations->conflicts(*b.pud_locations);
+      })
       .def_rw("operands", &Request::operands)
       .def_rw("addr_vec", &Request::addr_vec)
       .def_rw("size_bytes", &Request::size_bytes)
@@ -1041,12 +1052,14 @@ inline void bind_pud_request_harness(nb::module_& m) {
   });
   m.def(
       "_validate_located_request",
-      [](const LocationResolverUnderTest& fixture, const Request& req, nb::dict dram, int channel, bool placement) {
+      [](const LocationResolverUnderTest& fixture, const Request& req, nb::dict dram, int channel, bool placement,
+         int subarray_set_cap) {
         int route = validate_pud_routing(req, 1);
         auto cfg = py_to_confignode(dram);
         auto spec = DRAMSpec::create(cfg["impl"].as<std::string>(), ConfigNode(ConfigNode::Map{{"dram", cfg}}));
         if (placement) {
-          validate_pud_placement(req, *spec, channel, get_pud_placement_levels(*spec), fixture.resolver().get());
+          validate_pud_placement(req, *spec, channel, get_pud_placement_levels(*spec), fixture.resolver().get(),
+                                 false, subarray_set_cap);
         }
         nb::dict out;
         out["route"] = route;
@@ -1055,7 +1068,8 @@ inline void bind_pud_request_harness(nb::module_& m) {
         }
         return out;
       },
-      nb::arg("resolver"), nb::arg("request"), nb::arg("dram"), nb::arg("channel") = 0, nb::arg("placement") = true);
+      nb::arg("resolver"), nb::arg("request"), nb::arg("dram"), nb::arg("channel") = 0, nb::arg("placement") = true,
+      nb::arg("subarray_set_cap") = 1);
   m.def("_located_lifetime", [](Request req, nb::dict dram) {
     auto cfg = py_to_confignode(dram);
     auto spec = DRAMSpec::create(cfg["impl"].as<std::string>(), ConfigNode(ConfigNode::Map{{"dram", cfg}}));

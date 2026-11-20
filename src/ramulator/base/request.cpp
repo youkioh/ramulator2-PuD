@@ -43,7 +43,12 @@ bool PuD::RequestLocations::same_bank(const RequestLocations& other) const {
 bool PuD::RequestLocations::conflicts(const RequestLocations& other) const {
   if (!same_bank(other)) return false;
   // Subarrays are capacity units, not independently executable resources.
-  if (operands.at(0).location.origin.subarray != other.operands.at(0).location.origin.subarray) return true;
+  // Set-based rule: only an identical lockstep set (s0, k) falls through to
+  // the mat-intersection test; different, overlapping or disjoint sets in one
+  // Bank conflict (identical to the subarray rule for k = 1).
+  const auto& a_origin = operands.at(0).location.origin;
+  const auto& b_origin = other.operands.at(0).location.origin;
+  if (a_origin.subarray != b_origin.subarray || a_origin.subarray_count != b_origin.subarray_count) return true;
   const auto& a = cached_mat_footprint();
   const auto& b = other.cached_mat_footprint();
   for (const auto& x : a) for (const auto& y : b) {

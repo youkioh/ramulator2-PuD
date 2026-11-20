@@ -150,6 +150,19 @@ void ControllerBase::init_base() {
   // 1568 = 49 banks (4 BG × 4 banks × ~3 ranks) × 32 entries — large enough for all-bank refresh
   RAMULATOR_PARSE_PARAM(m_priority_buffer_size, int, "priority_buffer_size").default_val(1568);
 
+  RAMULATOR_PARSE_PARAM(m_pud_subarray_set_max, int, "pud_subarray_set_max").default_val(1);
+  RAMULATOR_PARSE_PARAM(m_pud_subarray_set_ideal, bool, "pud_subarray_set_ideal").default_val(false);
+  int salp_local_edge_penalty = 0;
+  RAMULATOR_PARSE_PARAM(salp_local_edge_penalty, int, "pud_salp_local_edge_penalty").default_val(0);
+  RAMULATOR_PARSE_PARAM(m_write_completion_delay, bool, "write_completion_delay").default_val(false);
+  if (m_pud_subarray_set_max != 1 && m_pud_subarray_set_max != 2 && m_pud_subarray_set_max != 4 &&
+      m_pud_subarray_set_max != 8 && m_pud_subarray_set_max != 16) {
+    throw std::runtime_error("pud_subarray_set_max must be one of 1, 2, 4, 8, 16");
+  }
+  if (salp_local_edge_penalty < 0) {
+    throw std::runtime_error("pud_salp_local_edge_penalty must be nonnegative");
+  }
+
   m_read_buffer.max_size = m_read_buffer_size;
   m_write_buffer.max_size = m_write_buffer_size;
   m_priority_buffer.max_size = m_priority_buffer_size;
@@ -158,6 +171,12 @@ void ControllerBase::init_base() {
   // RAMULATOR_CHILD: dram
   std::string dram_impl = m_config["dram"]["impl"].as<std::string>();
   m_device.init(DRAMSpec::create(dram_impl, m_config));
+  m_device.m_pud_salp_local_edge_penalty = salp_local_edge_penalty;
+  if (m_write_completion_delay) {
+    // Data-bus completion of the write burst, mirroring read_latency (nCL + nBL).
+    m_write_completion_latency =
+        m_device.m_spec->get_timing_value("nCWL") + m_device.m_spec->get_timing_value("nBL");
+  }
 
   // Cache frequently-used lookups
   m_bank_level = m_device.m_spec->get_level_id("Bank");
@@ -176,6 +195,15 @@ void ControllerBase::init_base() {
 
   // Optional plugin list — empty if not configured
   RAMULATOR_CREATE_OPTIONAL_CHILD_LIST(m_plugins, IControllerPlugin);
+}
+
+int ControllerBase::pud_subarray_set_cap() const {
+  if (!m_pud_subarray_set_ideal) return m_pud_subarray_set_max;
+  // Ideal sensitivity flag: every subarray of a Bank (a power of two for the
+  // supported profiles; alignment/power-of-two checks still apply per request).
+  if (!m_location_resolver) return m_pud_subarray_set_max;
+  const auto& profile = m_location_resolver->association().profile;
+  return profile.rows_per_bank / profile.rows_per_subarray;
 }
 
 // ── Shared stats registration ───────────────────────────────────────────
@@ -278,7 +306,7 @@ bool ControllerBase::send(Request& req) {
     // set_location_resolver() validated this resolver against m_device.m_spec.
     validate_pud_placement(req, *m_device.m_spec, m_channel_id,
                            get_pud_placement_levels(*m_device.m_spec), m_location_resolver.get(),
-                           /*spec_validated_with_resolver=*/true);
+                           /*spec_validated_with_resolver=*/true, pud_subarray_set_cap());
     if (!m_location_resolver ||
         (is_inherited_pud_request_type(req.type_id) && !supports_range_aware_compute()) ||
         (is_movement_request_type(req.type_id) && !supports_movement_requests())) {
@@ -562,10 +590,12 @@ void ControllerBase::retire_request(ReqBuffer::iterator& req_it, ReqBuffer& buff
     m_pending.push_back(*req_it);
     s_num_read_reqs_served++;
   } else if (req_it->type_id == Request::Type::Write) {
-    // Write: For now we call the callback here.
-    // TODO: We could also do it after a write_latency (e.g., nCWL+nBL)
-    // similarily as reads
-    if (req_it->callback) {
+    if (m_write_completion_delay) {
+      // Opt-in: complete after the write burst (nCWL + nBL), like reads.
+      req_it->depart = m_clk + m_write_completion_latency;
+      m_pending.push_back(*req_it);
+    } else if (req_it->callback) {
+      // Default: the callback runs at retirement.
       req_it->callback(*req_it);
     }
     s_num_write_reqs_served++;
