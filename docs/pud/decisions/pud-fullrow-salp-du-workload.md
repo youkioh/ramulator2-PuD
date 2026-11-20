@@ -260,6 +260,21 @@ most consistent with §1–§10)
   nearest of {0, positive normals} (ties to the smaller, saturating) for FP8,
   or with a per-row scale `max/127` and round-half-even for INT8.
 
+*Integration (WU3.3):*
+
+- *Arithmetic variant option.* `DuLayout(arith_variant=..., optimized_add=...)`
+  selects the MUL/ADD programs. Default `"l0"` is the existing `BUILDERS`
+  arithmetic (outputs unchanged). Any level of
+  `tools/pud_operation_generator/fp8_corrected.py` `LEVELS` (e.g. `l3-ftz`)
+  selects the opt-in corrected FP8 programs under their registry names
+  (`fp8-e4m3-add-l3-ftz-opt`, `fp8-e4m3-mul-l3-ftz`; `optimized_add`
+  default true), FP8 formats only. Row budget, temporaries, and request
+  streams follow the selected programs. Functional replay uses the level's
+  scalar reference (`corrected_reference_table`), and the host decodes
+  partial sums as exact OFP8 (subnormals as values for gradual levels, as
+  zero otherwise). The S encoding is unchanged. Every manifest records
+  `arithmetic {variant, optimized_add, add, mul}`.
+
 Rationale
 
 - Full-row PRADA is the strongest reading of "no circuit change" that the

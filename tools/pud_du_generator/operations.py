@@ -21,8 +21,13 @@ _PROGRAMS = {}
 
 
 def _program(name):
+    """Program by registry name: existing BUILDERS or an opt-in corrected FP8 variant."""
     if name not in _PROGRAMS:
-        _PROGRAMS[name] = BUILDERS[name]()
+        if name in BUILDERS:
+            _PROGRAMS[name] = BUILDERS[name]()
+        else:
+            from tools.pud_operation_generator.fp8_corrected import CORRECTED_FP8_BUILDERS
+            _PROGRAMS[name] = CORRECTED_FP8_BUILDERS[name]()
     return _PROGRAMS[name]
 
 

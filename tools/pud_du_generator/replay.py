@@ -31,8 +31,17 @@ _TRACE_TO_PRIMITIVE = {v: k for k, v in OPCODES.items()}
 
 # ---- scalar tables and host number formats ---------------------------------
 @lru_cache(None)
-def scalar_tables(fmt):
-    """uint8 tables MUL[a, b], ADD[a, b] of the run format's PuD arithmetic."""
+def scalar_tables(fmt, variant="l0"):
+    """uint8 tables MUL[a, b], ADD[a, b] of the run format's PuD arithmetic.
+
+    "l0" uses the GEMV scalar operations; a corrected FP8 level uses that
+    level's scalar reference (``fp8_corrected.corrected_reference_table``).
+    """
+    if variant != "l0":
+        from tools.pud_operation_generator.fp8_corrected import LEVELS, corrected_reference_table
+        name = fmt.removeprefix("fp8-")
+        return tuple(np.array(corrected_reference_table(name, op, LEVELS[variant]),
+                              dtype=np.uint8).reshape(256, 256) for op in ("mul", "add"))
     from tools.pud_gemv_generator.validation import scalar_operations
     add, mul = scalar_operations(f"MIMDRAM-InterMatFirst-{fmt}")
     values = range(256)
@@ -42,13 +51,27 @@ def scalar_tables(fmt):
 
 
 @lru_cache(None)
-def decode_table(fmt):
+def decode_table(fmt, variant="l0"):
     """Host decode of run-format bytes to float32 (refinement, W §8).
 
     INT8: two's complement. FP8: exponent field 0 decodes as signed zero (the
     PuD MUL flushes it); E5M2 exponent 31 is inf/NaN; E4M3 S.1111.111 is NaN;
-    every other encoding is its normal value.
+    every other encoding is its normal value. A corrected FP8 level decodes
+    OFP8 exactly (subnormals as values for gradual levels, as zero otherwise).
     """
+    if variant != "l0":
+        from tools.pud_operation_generator.fp8_corrected import LEVELS, exact_decode
+        daz = LEVELS[variant].subnormal != "gradual"
+        out = []
+        for b in range(256):
+            value = exact_decode(b, FP8[fmt], daz)
+            if value[0] == "nan":
+                out.append(np.nan)
+            elif value[0] == "inf":
+                out.append(-np.inf if value[1] else np.inf)
+            else:
+                out.append(-float(value[2]) if value[1] else float(value[2]))
+        return np.array(out, dtype=np.float32)
     if fmt == "int8":
         return np.array([b - 256 if b > 127 else b for b in range(256)], dtype=np.float32)
     f = FP8[fmt]
@@ -98,9 +121,9 @@ def encode_run_format(values, fmt):
     return codes[pick], np.ones(values.shape[:-1], dtype=np.float32)
 
 
-def host_fold(partial_sums, fmt):
+def host_fold(partial_sums, fmt, variant="l0"):
     """W §8: FP32 accumulation over the last (column-chunk) axis, ascending."""
-    dec = decode_table(fmt)[partial_sums]
+    dec = decode_table(fmt, variant)[partial_sums]
     acc = np.zeros(dec.shape[:-1], dtype=np.float32)
     for c in range(dec.shape[-1]):
         acc = (acc + dec[..., c]).astype(np.float32)
@@ -147,7 +170,7 @@ def _serial(mul_t, add_t, inputs, vectors):
 
 def reference_step(layout, tensors):
     """Logical NumPy reference of Score, host softmax, Context (per instance)."""
-    mul_t, add_t = scalar_tables(layout.fmt)
+    mul_t, add_t = scalar_tables(layout.fmt, layout.arith_variant)
     L, G, d_s, d_c = layout.L, layout.G, layout.d_s, layout.d_c
     Q, K, V = tensors["Q"], tensors["K"], tensors["V"]
     n = layout.n_inst
@@ -156,14 +179,14 @@ def reference_step(layout, tensors):
     k = K.reshape(n, 1, L, D_HEAD // d_s, d_s)
     q, k = np.broadcast_arrays(q, k)
     score_ps = _serial(mul_t, add_t, q, k)
-    scores = host_fold(score_ps, layout.fmt)
+    scores = host_fold(score_ps, layout.fmt, layout.arith_variant)
     S, scale = encode_run_format(host_softmax(scores), layout.fmt)
     # Context PS[inst, g, channel, chunk]
     s = S.reshape(n, G, 1, L // d_c, d_c)
     v = V.reshape(n, 1, L // d_c, d_c, D_HEAD).transpose(0, 1, 4, 2, 3)
     s, v = np.broadcast_arrays(s, v)
     context_ps = _serial(mul_t, add_t, s, v)
-    context = host_fold(context_ps, layout.fmt) * scale[..., None]
+    context = host_fold(context_ps, layout.fmt, layout.arith_variant) * scale[..., None]
     return dict(score_ps=score_ps, scores=scores, S=S, S_scale=scale,
                 context_ps=context_ps, context=context.astype(np.float32))
 
@@ -337,9 +360,9 @@ def replay_step(layout, workload, tensors, seed=0):
         return out
 
     score_ps = run_kind("score", tensors["Q"])
-    scores = host_fold(score_ps, layout.fmt)
+    scores = host_fold(score_ps, layout.fmt, layout.arith_variant)
     S, scale = encode_run_format(host_softmax(scores), layout.fmt)
     context_ps = run_kind("context", S)
-    context = host_fold(context_ps, layout.fmt) * scale[..., None]
+    context = host_fold(context_ps, layout.fmt, layout.arith_variant) * scale[..., None]
     return dict(score_ps=score_ps, scores=scores, S=S, S_scale=scale,
                 context_ps=context_ps, context=context.astype(np.float32), memory=memory)
