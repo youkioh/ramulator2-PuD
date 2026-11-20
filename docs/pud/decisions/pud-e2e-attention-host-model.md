@@ -237,6 +237,32 @@ host_qkv(HOST) -> transpose -> wr_kv_append
   delays only retired WRITEs; a write coalesced into an already buffered write
   still completes at send, as before.
 
+*Writer, manifest, runner (WU3.3, 2026-11-20):*
+
+- Writer (`tools/pud_du_generator/trace.py`): phases in the §6 order of
+  `DuWorkload.phases`; per phase one `CHAIN` per Bank with content, the
+  `CHAIN` id is the flat Bank, chains in ascending flat Bank. A PuD phase
+  chain holds the Bank's row-sets in row-set order; a WR/RD chain holds the
+  transfer records in group (instance) order.
+- HOST seam: `host_cycles` (a `{phase label or id: cycles}` mapping, default
+  0 for every phase) is the only input through which the WU4.1 composer sets
+  durations. Host phases always carry a `HOST` line (`HOST 0` by default);
+  other phases, including the zero-duration transpose phases, get one only
+  when given nonzero cycles.
+- Manifest `pud-du-e2e` v1 = `DuWorkload.summary()` plus `shape` (with
+  `overrides` for scaled-down `L`/`G`), `c_sys`, per-phase `host_cycles` and
+  `chains`, `flops {core, layer}` (layer only for a named shape; its core term
+  follows the simulated layout), `excluded_bytes.projection_gather =
+  B*d_model` (one-byte values), `expected` (exact PuD request counts by type,
+  host reads/writes, phase count), and `trace {bytes, lines}`.
+- Configuration: §6 settings plus `pud_subarray_set_max = 16` for every run
+  (no effect on `k = 1` requests) or `pud_subarray_set_ideal = true` for an
+  ideal-flag layout; `pud_buffer_size` keeps its default (32); `PuDEnergy` and
+  `CmdTraceRecorder` are optional. The runner (`simulate.run`, CLI
+  `python -m tools.pud_du_generator`) rejects any mismatch between the
+  manifest and controller/frontend counts or phase statistics and writes a
+  per-run record `pud-du-sim` v1 that the WU4.2 runner wraps.
+
 Rationale
 
 - Simulated transfers capture Bank-scope blocking, row-buffer behavior,

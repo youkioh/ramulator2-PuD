@@ -69,24 +69,48 @@ def du_geometry():
     )
 
 
-@lru_cache(None)
-def arithmetic_requirements(fmt):
-    """Constants, bits and shared temporary rows of the run format's ADD/MUL."""
+def arithmetic_builders(fmt, variant="l0", optimized_add=True):
+    """(add name, mul name, {name: factory}) of the run format's ADD/MUL.
+
+    ``variant`` "l0" (default) is the existing ``BUILDERS`` arithmetic. Any
+    level of ``tools.pud_operation_generator.fp8_corrected.LEVELS`` selects the
+    opt-in corrected FP8 ADD/MUL under their registry names (e.g.
+    ``fp8-e4m3-add-l3-ftz-opt``); ``optimized_add`` picks the optimized ADD
+    datapath and is ignored for "l0".
+    """
     if fmt not in FORMATS:
         raise LayoutError("format must be one of " + ", ".join(FORMATS))
-    requirements = operation_requirements()
-    add, mul = FORMATS[fmt]
+    if variant == "l0":
+        add, mul = FORMATS[fmt]
+        return add, mul, {add: BUILDERS[add], mul: BUILDERS[mul]}
+    from tools.pud_operation_generator.fp8_corrected import CORRECTED_FP8_BUILDERS, LEVELS
+    if not fmt.startswith("fp8-"):
+        raise LayoutError("corrected arithmetic variants exist only for FP8 formats")
+    if variant not in LEVELS:
+        raise LayoutError("arithmetic variant must be 'l0' or one of " + ", ".join(LEVELS))
+    add = f"{fmt}-add-{variant}" + ("-opt" if optimized_add else "")
+    mul = f"{fmt}-mul-{variant}"
+    return add, mul, {add: CORRECTED_FP8_BUILDERS[add], mul: CORRECTED_FP8_BUILDERS[mul]}
+
+
+@lru_cache(None)
+def arithmetic_requirements(fmt, variant="l0", optimized_add=True):
+    """Constants, bits and shared temporary rows of the run format's ADD/MUL."""
+    add, mul, builders = arithmetic_builders(fmt, variant, optimized_add)
+    requirements = operation_requirements() if variant == "l0" else operation_requirements(builders)
     bits = requirements[mul]["output_rows"]
     if any(requirements[n]["input_rows"] != 2 * bits or requirements[n]["output_rows"] != bits
            for n in (add, mul)):
         raise LayoutError("d/u requires fixed-width two-input ADD/MUL programs")
-    programs = {name: BUILDERS[name]() for name in (add, mul)}
+    programs = {name: builders[name]() for name in (add, mul)}
     constants = tuple(sorted(set().union(*(p.constants for p in programs.values()))))
     temporaries = max(requirements[n]["additional_temporary_rows"] for n in (add, mul))
     one = {p.one for p in programs.values()}
     if len(one) != 1:
         raise LayoutError("ADD/MUL disagree on the constant-one name")
-    return dict(add=add, mul=mul, bits=bits, constants=constants, one=one.pop(),
+    return dict(add=add, mul=mul, variant=variant,
+                optimized_add=bool(optimized_add) if variant != "l0" else False,
+                bits=bits, constants=constants, one=one.pop(),
                 temporaries=temporaries,
                 temporary_rows={n: requirements[n]["additional_temporary_rows"] for n in (add, mul)},
                 primitive_count={n: requirements[n]["primitive_count"] for n in (add, mul)})
@@ -141,10 +165,13 @@ class DuLayout:
     """One (format, L, G, n_inst, d/u, k) placement of Score and Context."""
 
     def __init__(self, fmt, *, L, G, n_inst, d_s, u_s, d_c=None, u_c=None, k=1,
-                 ideal_salp=False, transfer_granularity="ideal"):
+                 ideal_salp=False, transfer_granularity="ideal", arith_variant="l0",
+                 optimized_add=True):
         g = self.geometry = du_geometry()
-        self.arith = arithmetic_requirements(fmt)
+        self.arith = arithmetic_requirements(fmt, arith_variant,
+                                             bool(optimized_add) if arith_variant != "l0" else True)
         self.fmt = fmt
+        self.arith_variant = arith_variant
         for name, value in (("L", L), ("G", G), ("n_inst", n_inst)):
             if type(value) is not int or value <= 0:
                 raise LayoutError(f"{name} must be a positive integer")
@@ -336,7 +363,10 @@ class DuLayout:
         for rs in self.row_sets:
             per_bank[rs.flat_bank] = per_bank.get(rs.flat_bank, 0) + 1
         return {
-            "format": self.fmt, "L": self.L, "G": self.G, "n_inst": self.n_inst,
+            "format": self.fmt,
+            "arithmetic": {"variant": self.arith_variant, "optimized_add": self.arith["optimized_add"],
+                           "add": self.arith["add"], "mul": self.arith["mul"]},
+            "L": self.L, "G": self.G, "n_inst": self.n_inst,
             "d_s": self.d_s, "u_s": self.u_s, "d_c": self.d_c, "u_c": self.u_c,
             "k": self.k, "ideal_salp": self.ideal_salp, "variant": self.variant,
             "transfer_granularity": self.transfer_granularity,
