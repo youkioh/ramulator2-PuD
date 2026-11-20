@@ -1,5 +1,7 @@
 Status: Accepted
 
+Scope note (2026-11-20, Proposed): a DDR4-only energy plugin and `PUD_TRACE 3` (phases, host RD/WR, `k` field) are proposed in [pud-energy-power-model](pud-energy-power-model.md) and [pud-e2e-attention-host-model](pud-e2e-attention-host-model.md); versions 1 and 2 of the trace and the no-SALP/no-energy statements below remain authority for existing paths. The accepted text below is unchanged.
+
 Question
 
 What minimum architecture permits DDR4, GDDR7, and HBM3 to share the current

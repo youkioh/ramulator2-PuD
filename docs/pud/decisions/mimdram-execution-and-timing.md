@@ -1,5 +1,7 @@
 Status: Accepted
 
+Scope note (2026-11-20, Proposed): same-offset `k`-subarray requests and their set-based conflict rule, and opt-in write completion, are proposed in [pud-fullrow-salp-du-workload](pud-fullrow-salp-du-workload.md) and [pud-e2e-attention-host-model](pud-e2e-attention-host-model.md). The accepted text below is unchanged and governs every `k = 1` request.
+
 Question
 
 What experiment boundary, request boundary, execution state, ownership,

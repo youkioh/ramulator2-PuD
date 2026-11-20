@@ -1,5 +1,7 @@
 Status: Accepted
 
+Scope note (2026-11-20, Proposed): the d/u full-row workload family, `k`-subarray sets, and the e2e measurement boundary (load/readout timed, refresh on) are proposed in [pud-fullrow-salp-du-workload](pud-fullrow-salp-du-workload.md) and [pud-e2e-attention-host-model](pud-e2e-attention-host-model.md). They add a third workload family; the accepted text below is unchanged and still governs the MIMDRAM GEMV/GEMM paths.
+
 Question
 
 How are GEMV and shared-K GEMM workloads generated on the PuD substrate: how

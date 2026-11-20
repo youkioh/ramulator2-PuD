@@ -1,5 +1,7 @@
 Status: Accepted
 
+Scope note (2026-11-20, Proposed): the `tRRD`/`tFAW` exemption is kept for `k`-subarray requests, which add only an opt-in timing seam; peak power is reported, not enforced. See [pud-fullrow-salp-du-workload](pud-fullrow-salp-du-workload.md) and [pud-energy-power-model](pud-energy-power-model.md). The accepted text below is unchanged.
+
 Question
 
 How are the PRADA-derived PuD compute operations represented as Ramulator2

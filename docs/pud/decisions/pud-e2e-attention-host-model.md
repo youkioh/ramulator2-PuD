@@ -1,0 +1,265 @@
+Status: Proposed
+
+Question
+
+How is one decode-step attention layer evaluated end to end with a CPU host on
+one DDR4 DIMM: which host↔DRAM transfers are simulated and how, how host
+computation, transposition, and phase composition are modeled, what the
+measurement boundary and baselines are, how energy of the host enters, and how
+one simulated 1-rank channel scales to the target system?
+
+Decision
+
+Labels: **[U]** = user-fixed fact or core choice 3A (2026-11-20);
+**[P]** = delegated derived decision for batch review; **[A]** = default value
+that is a modeling assumption, configurable.
+
+**1. System and scale-down rule** (scale-down §7 items 1–8)
+
+- [U] Host: CPU; non-PuD operations are memory-bound. Memory: one channel with
+  one DDR4-2400R DIMM, 8Gb x8, 1 rank (`DDR4_PuD_Movement`,
+  `MIMDRAM_DDR4_8Gb_x8_v1` placement).
+- [P] Target system: `C_sys` channels, each with one 1-rank DIMM
+  (`C_sys = 8` [A], an 8-channel DDR4 server socket). 2 ranks or 2 DIMMs per
+  channel are not claimed (condition C1); validation V3 is not run.
+- [P] Work slice: instances are (request, KV head) of one layer. The
+  simulated channel holds `H_kv/C_sys` KV heads x all `B` requests:
+  `n_inst = B*H_kv/C_sys` = 16 for all three shapes of the
+  [workload decision](pud-fullrow-salp-du-workload.md). Instances never span
+  channels; all cross-instance reductions are on the host.
+- [U] Host static power share per channel is `1/C_sys`; host active power is
+  shared the same way because the host processes all slices concurrently.
+- Scaling rules stated in every report: latency per step = channel latency;
+  throughput, FLOPs, and power scale by `C_sys`; FLOPS/J and per-DIMM power
+  are per channel. System peak power = `C_sys` x DIMM peak + host active
+  power (lockstep upper bound). Conditions C1–C7 of the scale-down report are
+  adopted as stated assumptions.
+- [P] Command-bus utilization (issued commands / cycles) is reported overall
+  and per phase in every result; utilization > 0.7 is flagged as outside the
+  per-bank-independence regime.
+
+**2. Simulated host↔DRAM traffic** (audit D7, D8; survey §6 items 6–7)
+
+- [U] Host writes and reads are ordinary WRITE/READ requests through
+  Ramulator2 on the same channel as PuD commands.
+- Simulated per decode step, per instance (bytes for `b = 8`):
+
+| Transfer | Direction | Bytes |
+| --- | --- | --- |
+| new K append | WR | 128 |
+| new V append | WR | 128 |
+| Score input replica, per query | WR | `128*L/u_s` |
+| Score partial sums, per query | RD | `128*L/d_s` |
+| Context input (S) replica, per query | WR | `128*L/u_c` |
+| Context partial sums, per query | RD | `128*L/d_c` |
+
+- Not simulated: resident KV history and constant rows (setup, untimed);
+  QKV-generation outputs reach DRAM only as the WR transfers above.
+- [U] Transposition is ideal: zero time, zero energy, and no read/write
+  amplification. [P] Burst rule: each transfer group (one instance-row range
+  of one operand in one phase) costs `ceil(useful_bytes/64)` bursts, placed on
+  the touched rows in ascending order. Contiguous replica and partial-sum
+  ranges are exact by the burst-major enumeration. The scattered KV appends
+  touch several rows (`8*d_s` for K, `8*u_c` for V) but are charged 2 bursts
+  each per instance (ideal volume); the
+  row-granular alternative is kept as a generator option
+  (`transfer_granularity = "ideal" | "row_burst"`, default `ideal`) for
+  sensitivity.
+- Seam: every transfer phase is preceded by a `transpose` phase of duration 0
+  that records the transposed bytes; a later non-ideal model gives it a
+  duration and traffic without changing the phase structure.
+
+**3. Trace interface** (audit D7, H1) — `PUD_TRACE 3`
+
+The existing PuDTrace frontend accepts a third version. `PUD_TRACE` and
+`PUD_TRACE 2` parse and behave exactly as today.
+
+```text
+PUD_TRACE 3
+PROFILE <name>
+BANK_LEVELS <levels...>
+BANK_SIZES <sizes...>
+PHASE <id> <label>             # id: integers 0,1,2,... consecutive; label: one token
+HOST <cycles>                  # optional, at most once per PHASE, cycles >= 0
+CHAIN <id>                     # chain scope is the current PHASE
+<RowCopy|MAJ3|MAJ5|NOT|NOT_COPY> <ctx...> <first_mat> <last_mat> <k> <row>...
+WR <ctx...> <row> <first_burst> <count>
+RD <ctx...> <row> <first_burst> <count>
+```
+
+- `<ctx...>` is the Bank hierarchy prefix as in version 2; `<row>` is the
+  Bank row of the first subarray of the set; `<k>` is the subarray count.
+  `LC-MOV`/`GB-MOV` are rejected in version 3. `latency_chain_ids` must be
+  empty for version 3.
+- Phases execute strictly in order. Phase 0 starts at cycle 0. Phase `p+1`
+  starts on the tick after phase `p` completes; a phase completes when every
+  request of its chains has completed and at least `HOST` cycles have elapsed
+  since its start. A phase with no chains and `HOST n` lasts `n` cycles.
+- Within a phase, chains follow version-2 rules (one outstanding PuD request
+  per chain, chain order, one send attempt per channel per tick). A WR/RD
+  record expands to `count` requests for bursts `first_burst ..
+  first_burst+count-1` of `(ctx, row)`, which may all be outstanding together;
+  the chain moves past the record when all have completed.
+- A WR/RD request is `Request(addr, Write|Read)` with
+  `size_bytes = tx_bytes`, where `addr` is the physical byte of the burst's
+  first cell obtained through `LocationResolver::inverse`, aligned to
+  `burst_bytes`.
+- New frontend statistics: `phase_ids`, `phase_start_cycles`,
+  `phase_end_cycles`, `host_reads_completed`, `host_writes_completed`.
+
+**4. Write completion** (audit H4)
+
+- [P] Controller parameter `write_completion_delay` (bool, default `false`).
+  When `true`, a retired WRITE completes at `retire + nCWL + nBL` through the
+  pending queue, like reads. Default behavior is unchanged; e2e runs set it to
+  `true`.
+
+**5. Host computation model** (audit D9; survey §6 items 1, 3)
+
+- [U] Analytical, memory-bound:
+  `t_op = extra_dram_bytes / (eta_mem * BW_peak)`, with
+  `BW_peak = 19.2 GB/s` (DDR4-2400, 64-bit) and `eta_mem = 0.85` [A]
+  (AttAcc off-chip efficiency precedent; the plan's calibration run reports
+  Ramulator's achieved streaming efficiency beside it). Results are inserted
+  as `HOST` cycles (`ceil(t_op/tCK)`).
+- Host operations and their extra DRAM bytes per channel slice
+  (`h = H_kv/C_sys` KV heads, weights `w_bytes = 1` [A], activations 1 B):
+
+| Operation | Extra DRAM bytes | Notes |
+| --- | --- | --- |
+| QKV generation | `h*d_model*(G+2)*128*w_bytes + B*d_model` | weight slice + input |
+| Score accumulation, scale, softmax | 0 | operates on read-back data |
+| Context accumulation | 0 | operates on read-back data |
+| Output projection | `h*G*128*d_model*w_bytes` | per-slice partial |
+
+- [P] Optional compute term `host_elementwise_rate` (elements/ns per socket,
+  default disabled = 0) adds `elements*C_sys/rate` for sensitivity only.
+- [P] The DRAM energy of these analytical bytes is added offline as category
+  `host_traffic_dram_analytical = bytes/64*(chips*E_RD + E_IO) +
+  bytes/8192*chips*E` (streaming: one ACT+PRE per 8 KiB row; constants from
+  the plugin record). It is part of layer totals, not of attention-core
+  totals, and is applied identically to the baselines.
+- The cross-slice sum of projection partials (`B*d_model` values per channel)
+  is excluded and its byte size reported. Residual, norm, and FFN are outside
+  the layer boundary.
+
+**6. Composition and measurement boundary** (audit D10, F12)
+
+- [U] One simulation run per decode step; phases are sequential with global
+  barriers and no overlap across phases. Within a phase all instances proceed
+  concurrently subject to the simulator.
+- Phase list (`G` rounds each for Score and Context):
+
+```text
+host_qkv(HOST) -> transpose -> wr_kv_append
+-> for g: transpose -> wr_score_input[g] -> pud_score[g] -> rd_score_ps[g] -> transpose
+-> host_softmax(HOST)
+-> for g: transpose -> wr_context_input[g] -> pud_context[g] -> rd_context_ps[g] -> transpose
+-> host_proj(HOST)
+```
+
+- Boundary: from the start of `host_qkv` to the end of `host_proj`. Latency
+  breakdown categories: host compute, write transfer, PuD Score, PuD Context,
+  read transfer, transpose (0).
+- [U] Refresh on: `AllBank` refresh for every e2e and baseline run
+  (`NoRefresh` only for validation V5).
+- [U] Cross-check: the phase-sum analytical latency
+  `T_cross = host phases + sum(transfer bytes)/BW_peak + simulated PuD phases`
+  is reported beside the simulated latency.
+
+**6a. `(d,u)` selection predictor** (gap L2)
+
+- [P] For every feasible `(d,u)` and `k`, an analytical predictor estimates
+  the step latency: host phases as §5; transfers `bytes/(eta_mem*BW_peak)`;
+  each PuD phase `max(max over Banks of sum of primitive latencies of its
+  row-sets, total commands * 1 CK)`, with per-request-type latencies measured
+  once by single-request simulation. For each (shape, format, `k`), the named
+  points `(4,8)`, `(8,4)` and the three lowest-predicted other points are
+  simulated. The predictor is reported beside the simulation, not used as a
+  result.
+
+**7. Baselines** (survey §6 item 4)
+
+- Processor-only, analytical (O10 p.26 style): `(K + V read + K/V append
+  bytes + host weight bytes)/BW_peak`, no compute.
+- Processor-only, simulated: the same v3 phase structure with
+  `host_qkv -> wr_kv_append -> rd_k -> host_softmax -> rd_v -> host_proj`;
+  K and V are streamed as RD of whole rows of a horizontal layout (consecutive
+  bursts of consecutive rows, Banks interleaved by the address mapping). Same
+  host model, same energy model.
+
+**8. Host energy and metrics** (survey §6 items 8–9)
+
+- [U] `E_host = [P_idle*T_step + (P_active - P_idle)*T_active] / C_sys`,
+  `T_active` = host phases + transfer phases (the host drives transfers; it is
+  idle only during PuD phases; in the processor-only baseline it is active
+  throughout). Defaults `P_idle = 50 W` [A], `P_active = 150 W` [A].
+  Every result is reported with and without `E_host`.
+- Metrics per run: step latency and phase breakdown; layer throughput
+  `B/T_step` tokens/s; GFLOPS (system); FLOPs per
+  [energy decision §7](pud-energy-power-model.md) with
+  QKV `2*B*d_model*(H_q+2*H_kv)*128` and projection
+  `2*B*H_q*128*d_model` per layer (per channel: divide by `C_sys`);
+  energy breakdown (DRAM categories, host); FLOPS/J for attention core and
+  layer; average power per DIMM and system; peak power per DIMM and system;
+  bus utilization; variant label and every `[A]` value used.
+- Per-phase energy is attributed from the plugin window trace by phase
+  start/end cycles (window-granularity error at boundaries, reported).
+
+**9. Relation to Accepted decisions**
+
+- The Accepted GEMV/GEMM measurement boundary (in-memory phase only,
+  NoRefresh) stays authority for the MIMDRAM workloads; this decision governs
+  the d/u e2e path only.
+
+Rationale
+
+- Simulated transfers capture Bank-scope blocking, row-buffer behavior,
+  turnarounds, refresh, and real command counts for energy, which an
+  analytical transfer model misses (survey §4.2 D2). The analytical number is
+  kept as a cross-check, so the effect of simulation is visible.
+- Extending PuDTrace keeps one dependency scheduler, as the multistandard
+  decision requires. Rejected: a new frontend (duplicate scheduler), separate
+  runs stitched offline (breaks refresh and background continuity), gem5
+  (no PuD ingress, high cost).
+- Strict phases match the user's choice and keep the breakdown unambiguous;
+  pipelining is a later research lever.
+- Treating softmax and accumulation as zero extra traffic follows the
+  user-fixed memory-bound host and avoids double-counting the read-back bytes.
+- A single 1-rank channel scales exactly by channel count in the model,
+  whereas extra ranks share the command bus (scale-down §3.4). `1/C_sys`
+  avoids both the pessimistic full-host and the optimistic no-host extremes,
+  and both host-on and host-off numbers are reported.
+- Opt-in write completion fixes phase-end timing without changing any
+  existing output.
+- Host power defaults are generic server-socket magnitudes; they are
+  parameters because no host part is specified.
+
+Evidence
+
+- Pipeline, seams, write-completion TODO, refresh status, and decision list
+  D7–D11: [audit](../references/investigations/2026-11-20-energy-e2e-simulator-audit.md)
+  §C, §D, §F.
+- Host-model and composition options, AttAcc 0.85 efficiency, power-state
+  energy precedent: [methodology survey](../references/investigations/2026-11-20-e2e-host-pud-methodology-survey.md)
+  §2–§5.
+- Scale-down conditions, bus saturation, capacity, host static attribution:
+  [scale-down report](../references/investigations/2026-11-20-scale-down-validity.md)
+  §3–§5.
+- Operation split and baselines in the slides:
+  [slides report](../references/investigations/2026-11-20-e2e-attention-requirements-from-slides.md)
+  §2, §3.
+- AllBank refresh with DDR4 PuD is exercised by existing tests
+  (`tests/controller_scheduling/GenericDDRController/test_pud_conflicts.py`,
+  `test_pud_allocation.py`).
+
+Open issues
+
+- Host power, `C_sys`, `eta_mem`, weight precision, and the 70B batch are
+  assumptions; no host part is specified.
+- Host-op DRAM traffic (weights) is analytical: it is absent from the
+  simulated timeline (no contention, background stays precharged during host
+  phases), and its energy is the offline `host_traffic_dram_analytical`
+  estimate.
+- Phase pipelining across instances or layers is not modeled.
+- Non-ideal transposition (DTU, amplification) is a seam only.

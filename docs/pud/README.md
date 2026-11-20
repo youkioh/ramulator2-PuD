@@ -51,6 +51,22 @@ These are current project authority. Historical decisions are in
   common substrate architecture, GDDR7/HBM3 bindings, and common trace and
   frontend admission.
 
+## Proposed decisions (pending user review)
+
+Delegated by the user on 2026-11-20 (core choices 1A, 2A, 3A) and recorded as
+`Status: Proposed` for batch review. They govern the energy and end-to-end
+attention work; the Accepted decisions above remain authority for existing
+paths (each affected one carries a dated scope note).
+
+- [pud-fullrow-salp-du-workload](decisions/pud-fullrow-salp-du-workload.md) —
+  circuit-change-free full-row PRADA path, PAGE-style `k`-subarray sets, and
+  d/u Score/Context layouts.
+- [pud-energy-power-model](decisions/pud-energy-power-model.md) — `PuDEnergy`
+  plugin, DDR4 IDD constants, `k` scaling, background/refresh, peak power.
+- [pud-e2e-attention-host-model](decisions/pud-e2e-attention-host-model.md) —
+  `PUD_TRACE 3` phases and host RD/WR, analytical CPU host, measurement
+  boundary, baselines, scale-down rule.
+
 ## References (`references/`)
 
 Technical source material. Not project decisions.
@@ -67,10 +83,24 @@ Technical source material. Not project decisions.
   project GPU-PuD GEMV programming model.
 
 Dated investigations and audits are in
-[`references/investigations/`](references/investigations/).
+[`references/investigations/`](references/investigations/). The 2026-11-20
+energy and end-to-end snapshots are:
+
+- [slides requirements](references/investigations/2026-11-20-e2e-attention-requirements-from-slides.md)
+- [energy/e2e simulator audit](references/investigations/2026-11-20-energy-e2e-simulator-audit.md)
+- [host+PuD methodology survey](references/investigations/2026-11-20-e2e-host-pud-methodology-survey.md)
+- [energy in prior PuD simulators](references/investigations/2026-11-20-energy-prior-pud-simulators.md)
+- [energy tools and integration options](references/investigations/2026-11-20-energy-tools-and-integration-options.md)
+- [PAGE same-offset SALP](references/investigations/2026-11-20-page-same-offset-salp.md)
+- [scale-down validity](references/investigations/2026-11-20-scale-down-validity.md)
+- [circuit-change-free PuD gap](references/investigations/2026-11-20-circuit-change-free-pud-gap.md)
 
 ## Plans (`plans/`)
 
-No implementation plan is active. Completed plans are historical records in
+Active: [pud-energy-e2e-implementation-plan](plans/pud-energy-e2e-implementation-plan.md)
+— energy plugin, `k`-subarray substrate, `PUD_TRACE 3`, d/u generator, and the
+e2e attention experiments.
+
+Completed plans are historical records in
 [`plans/completed/`](plans/completed/); source code takes precedence over
 their status statements.

@@ -1,5 +1,7 @@
 Status: Accepted
 
+Scope note (2026-11-20, Proposed): the `subarray_count` field of `LayoutRegion` and the burst-major bitline enumeration of the full-row path are proposed in [pud-fullrow-salp-du-workload](pud-fullrow-salp-du-workload.md); the profile (including 1,024 rows/subarray) is unchanged. The accepted text below is unchanged.
+
 Question
 
 What common address, geometry, affected-location, and payload contract do

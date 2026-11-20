@@ -1,5 +1,7 @@
 Status: Accepted
 
+Scope note (2026-11-20, Proposed): the d/u workload reuses this lowering unchanged, with constant rows resident (initialization untimed) per [pud-fullrow-salp-du-workload](pud-fullrow-salp-du-workload.md). The accepted text below is unchanged.
+
 Question
 
 What initial contract should `tools/pud_operation_generator` use to lower one
