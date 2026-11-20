@@ -192,6 +192,44 @@ count.
   the closed-form IDD totals; peak versus envelopes; the SiMRA observation
   (32-row activation below REF power) as a direction check.
 
+**10. Implementation refinements** ([P], WU2.1/WU2.3, 2026-11-20)
+
+- Output files are per channel, as `CmdTraceRecorder`: `<path>.ch<N>` and
+  `<trace_path>.ch<N>`.
+- Constant parameters default to a negative "take from `preset`" sentinel;
+  `preset = "none"` requires every current/voltage explicitly. `chips`
+  defaults to `channel_width / dq` (8, equal to the placement profile). Plain
+  `DDR4` is accepted with the preset (same part, conventional baseline).
+  Python float parameters reach C++ through `std::to_string` (6 decimals), so
+  units are chosen to keep values >= 1e-3 (V, mA, pJ/bit).
+- `command_counts` keys are command roles: `PREpb` (conventional, incl. the
+  preparatory PRE of a PuD request), `PREpb_PUD` (PuD terminal), `PREpb_MOV`,
+  `other`; `pre_all_closed_banks` records the Banks closed by `PREab`. These
+  make the §9 oracle exact.
+- The `PREpb` occurrences of LC/GB movement are `unmodelled` (0 energy,
+  counted), consistent with movement being unmodelled.
+- Residency: every controller-sequenced request, movement included, keeps
+  its Bank open from its occurrence-0 issue through its terminal occurrence
+  issue (LC-MOV's internal PRE->ACT gap counts as open). State changes apply
+  from the issue cycle. With several ranks, residency cycles are summed over
+  ranks.
+- Category energies are computed from counts at finalize (not summed per
+  event), so plugin and oracle use the same arithmetic.
+- "dynamic" includes `io` and excludes `ref`; peak `dynamic` likewise.
+  Additional output fields: `derived` entries carry `{value, unit,
+  assumption}` and include the timing values used and
+  `E_ACT_VPP_unclamped`; `totals_nj.dynamic_upper`,
+  `dynamic_comparable_upper`; `residency_cycles.salp_extra_subarray_cycles`;
+  per window a start cycle per series and `full_window`. A run shorter than a
+  window reports its whole-run average with `full_window: false`.
+- The window trace is CSV (`start_cycle, cycles, dynamic_nj,
+  dynamic_upper_nj, background_nj, refresh_nj, io_nj, commands`), uses the
+  same spread energy as the peaks, ends with a partial window, and omits
+  event tails past the last simulated cycle.
+- Prior-art tool: requests keyed `(type, k, destinations)`, read from a
+  `PUD_TRACE` (versions 1–3) or from controller statistics (RowCopy
+  destination counts must then be supplied).
+
 Rationale
 
 - An in-simulator plugin is the only surveyed option that yields peak power

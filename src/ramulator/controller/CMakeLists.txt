@@ -54,6 +54,7 @@ target_sources(
 
   plugin/impl/bin_trace_recorder.cpp
   plugin/impl/live_trace_streamer.cpp
+  plugin/impl/pud_energy.cpp
 
   impl/generic_ddr_controller.cpp
   impl/lpddr_controller_base.h
