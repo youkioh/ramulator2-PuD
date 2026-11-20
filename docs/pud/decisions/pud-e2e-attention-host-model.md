@@ -110,9 +110,15 @@ RD <ctx...> <row> <first_burst> <count>
 **4. Write completion** (audit H4)
 
 - [P] Controller parameter `write_completion_delay` (bool, default `false`).
-  When `true`, a retired WRITE completes at `retire + nCWL + nBL` through the
+  When `true`, a retired WRITE completes at `retire + WL + BL` through the
   pending queue, like reads. Default behavior is unchanged; e2e runs set it to
   `true`.
+- `WL + BL` is each spec's own write-data end (its WR->PRE expression less
+  `nWR`): `nCWL + nBL` for DDR3/4/5 (incl. PuD/VRR/RFM variants), GDDR6 and
+  HBM1-4 (incl. HBM3_PuD); `nWL + nBL` for GDDR7/GDDR7_PuD; `nCWL + nBL_min`
+  for LPDDR5. LPDDR6 rejects the flag at construction (its write recovery
+  starts at `nWL + nBL_max` while reads and WCK use `nBL_min`, so the burst
+  term is not unambiguous); so does any standard without one such pair.
 
 **5. Host computation model** (audit D9; survey §6 items 1, 3)
 
@@ -233,7 +239,8 @@ host_qkv(HOST) -> transpose -> wr_kv_append
   `HOST`, `WR`, `RD` are not version-1/2 keywords; blank lines are rejected as
   in version 2; a trace with no `PHASE` finishes at cycle 0. Each burst address
   is checked at parse time to map back to `(ctx, row, burst)`.
-- `write_completion_delay` (all controllers, `ControllerBase::retire_request`)
+- `write_completion_delay` (every `ControllerBase` controller of a supported
+  standard, §4; `ControllerBase::retire_request`)
   delays only retired WRITEs; a write coalesced into an already buffered write
   still completes at send, as before.
 

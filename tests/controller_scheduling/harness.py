@@ -161,6 +161,10 @@ class ControllerUnderTest:
             raise ValueError(f"Unknown request type: {type_name}")
         self._cpp.send_request(self._request_type_ids[type_name], addr_vec, source_id)
 
+    def send_tracked_write(self, addr_vec: list[int], source_id: int = 0) -> None:
+        """Send a WRITE whose completion is recorded with its callback clock as ``depart``."""
+        self._cpp.send_tracked_write(addr_vec, source_id)
+
     def send_read_with_reentrant_forwarded_read(
         self,
         addr_vec: list[int],

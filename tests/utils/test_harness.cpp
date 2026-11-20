@@ -632,6 +632,31 @@ class ControllerUnderTestCpp {
     }
   }
 
+  // A WRITE whose completion callback is recorded with the controller clock
+  // at which it runs (depart := that clock), for write-completion tests.
+  void send_tracked_write(const AddrVec_t& addr_vec, int source_id) {
+    validate_concrete_addr_vec(addr_vec);
+    Request req(addr_vec, Request::Type::Write);
+    req.addr = synthesize_addr(addr_vec);
+    req.intra_channel_addr = req.addr;
+    req.source_id = source_id;
+    m_write_completions_pending++;
+    req.callback = [this](Request& completed) {
+      if (m_write_completions_pending == 0) {
+        throw std::runtime_error("ControllerUnderTest write completion accounting underflow");
+      }
+      m_write_completions_pending--;
+      Request observed = completed;
+      observed.depart = m_controller_base->m_clk;
+      record_completion(observed);
+    };
+    if (!m_controller->send(req)) {
+      m_write_completions_pending--;
+      throw std::runtime_error("ControllerUnderTest failed to enqueue request");
+    }
+    m_command_outstanding++;
+  }
+
   void send_read_with_reentrant_forwarded_read(
       const AddrVec_t& addr_vec,
       int source_id,
@@ -921,6 +946,7 @@ class ControllerUnderTestCpp {
   bool is_idle() const {
     return m_command_outstanding == 0 &&
            m_read_completions_pending == 0 &&
+           m_write_completions_pending == 0 &&
            m_pud_completions_pending == 0;
   }
 
@@ -945,6 +971,7 @@ class ControllerUnderTestCpp {
   IControllerValidationHook* m_validation_hook = nullptr;
   size_t m_command_outstanding = 0;
   size_t m_read_completions_pending = 0;
+  size_t m_write_completions_pending = 0;
   size_t m_pud_completions_pending = 0;
   bool m_stats_finalized = false;
 
@@ -1143,6 +1170,8 @@ NB_MODULE(_ramulator_test, m) {
            nb::arg("final_command"), nb::arg("addr_vec"))
       .def("send_request", &ControllerUnderTestCpp::send_request,
            nb::arg("type_id"), nb::arg("addr_vec"), nb::arg("source_id") = 0)
+      .def("send_tracked_write", &ControllerUnderTestCpp::send_tracked_write,
+           nb::arg("addr_vec"), nb::arg("source_id") = 0)
       .def("send_read_with_reentrant_forwarded_read",
            &ControllerUnderTestCpp::send_read_with_reentrant_forwarded_read,
            nb::arg("addr_vec"),
