@@ -13,6 +13,7 @@ from .fp8 import (
     normal_value,
     scalar_fp8_mul_reference,
 )
+from .fp8_corrected import corrected_reference_table, exact_reference_table
 from .lowering import (
     PhysicalLoweredProgram,
     PhysicalLoweringError,
@@ -199,6 +200,34 @@ def _verify_fp8_mul(builder, format_, left, right, raw):
         "exact_rational_domain_mismatches": 0,
         "numeric_comparison_domain_pairs": sum(domain),
     }, domain
+
+
+def _verify_fp8_corrected(builder, format_, left, right, raw):
+    """Exhaustive check of an opt-in corrected variant against its level reference."""
+    level = builder.fp8_level
+    op = builder.fp8_operation
+    size = 1 << format_.total_bits
+    assert [a * size + b for a, b in zip(left, right)] == list(range(size * size))
+    expected = corrected_reference_table(format_.name, op, level)
+    mismatches = sum(result != reference for result, reference in zip(raw, expected))
+    assert mismatches == 0, f"{mismatches} lanes differ from the level reference"
+    return {
+        "correction_level": level.name,
+        "optimized_datapath": level.optimized,
+        "reference_mismatches": 0,
+        "reference": (
+            "exact rational RNE" if level.rne else "scalar transcription of the truncating datapath"
+        ),
+        **{
+            f"exact_rne_{mode}_differences_diagnostic": sum(
+                result != reference
+                for result, reference in zip(
+                    raw, exact_reference_table(format_.name, op, mode)
+                )
+            )
+            for mode in ("gradual", "ftz")
+        },
+    }
 
 
 def _add_library_comparison(name, format_, left, right, raw, domain, report):
@@ -467,6 +496,15 @@ def verify(name, builder, path, info, library=False, lowered=None):
         return report
 
     format_ = FORMATS[builder.format_name]
+    if getattr(builder, "fp8_level", None) is not None:
+        report.update(_verify_fp8_corrected(builder, format_, left, right, raw))
+        if library:
+            report["library_comparison"] = "not applied to corrected variants"
+        if lowered is not None:
+            report["physical_lowering"] = _verify_physical(
+                builder, lowered, initial, lanes, raw
+            )
+        return report
     if name.endswith("add"):
         details, domain = _verify_fp8_add(
             name, builder, format_, path, left, right, lanes, rows, raw

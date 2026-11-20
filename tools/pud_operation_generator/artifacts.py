@@ -2,6 +2,7 @@
 from collections import Counter
 import json
 from .core import validate_structure
+from .fp8_corrected import CORRECTED_FP8_PROFILES
 from .lowering import PhysicalLoweredProgram
 
 PROFILES = {
@@ -21,6 +22,10 @@ PROFILES = {
     'fp8-e4m3-mul': 'OFP8 E4M3 multiplication with magnitude truncation over the documented normal domain.',
 }
 
+def profile_contract(name):
+    """Contract text for a default profile or an opt-in corrected FP8 variant."""
+    return PROFILES[name] if name in PROFILES else CORRECTED_FP8_PROFILES[name]
+
 def manifest(name, b):
     constants = getattr(b, 'constants', {b.zero: 0, b.one: 1})
     output = b.outputs['R']
@@ -28,7 +33,7 @@ def manifest(name, b):
     used = set(r for p in b.trace for r in p.rows)
     work = sorted(used - set(b.inputs) - set(constants) - set(output))
     counts = dict(sorted(Counter(p.op for p in b.trace).items()))
-    return {'schema_version': 1, 'name': name, 'contract': PROFILES[name],
+    return {'schema_version': 1, 'name': name, 'contract': profile_contract(name),
             'numeric_format': getattr(b, 'format_name', 'int8' if getattr(b, 'signed', False) else 'uint8'),
             'bit_order': 'LSB first', 'inputs': b.inputs, 'constants': constants,
             'output_width': len(output), 'outputs_lsb_first': output,
@@ -108,7 +113,7 @@ def write_physical_program(
         "schema_version": artifact.pop("schema_version"),
         "kind": artifact.pop("kind"),
         "profile": name,
-        "contract": PROFILES[name],
+        "contract": profile_contract(name),
         "layout_provenance": layout_provenance,
         **artifact,
     }

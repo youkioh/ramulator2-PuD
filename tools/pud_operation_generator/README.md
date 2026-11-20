@@ -25,7 +25,9 @@ The package provides fourteen operation profiles:
 | `fp8-e4m3-add` | two E4M3 bytes | approximate E4M3 candidate | 1,339 |
 | `fp8-e4m3-mul` | two E4M3 bytes | truncating E4M3 result | 326 |
 
-No round-to-nearest-even (RNE) extension is included.
+These profiles include no round-to-nearest-even (RNE) extension; separately
+named opt-in corrected FP8 variants are described under
+[Opt-in corrected FP8 variants](#opt-in-corrected-fp8-variants).
 
 All UINT8, INT8, and FP8 ADD/MUL profiles consume two 8-bit values and expose
 exactly `R0..R7`. Future GEMV uses the existing MUL and ADD PuD operations; no
@@ -182,6 +184,31 @@ arithmetic, not complete IEEE-style or microscaling arithmetic units:
 Optional comparison with NumPy and `ml_dtypes.float8_e5m2` or
 `ml_dtypes.float8_e4m3fn` is diagnostic only. Differences are expected because
 these traces truncate and do not implement RNE.
+
+### Opt-in corrected FP8 variants
+
+`fp8_corrected.py` adds separately named E4M3/E5M2 ADD and MUL profiles with
+incremental correctness levels. They are an exploration artifact: they are
+never selected by default, and the fourteen profiles above, their traces, and
+their artifacts are unchanged.
+
+| Level | Adds |
+|---|---|
+| `l1` | exact zero (exponent 0, fraction 0), zero as additive identity, `-0 + -0 = -0`, zero products |
+| `l2-ftz` / `l2-gradual` | subnormals as signed zero (DAZ/FTZ) / gradual underflow; no underflow exponent wrap |
+| `l3-ftz` / `l3-gradual` | E4M3 overflow saturates to ±448, E5M2 overflow gives ±Inf, E5M2 Inf rules, NaN input or invalid operation gives `0x7F` |
+| `l4-ftz` / `l4-gradual` | round-to-nearest-even with guard/round/sticky; `l4-gradual` equals the exact rational RNE result |
+
+Profile names are `fp8-<e4m3|e5m2>-<add|mul>-<level>`. Names ending in `-opt`
+(ADD only, including `-l0-opt`, which is bit-identical to the existing adder)
+use an optimized adder datapath. Levels `l1`..`l3` keep truncation. Select a
+variant with `--only`, for example
+`python3 -m tools.pud_operation_generator --only fp8-e4m3-add-l3-ftz-opt`, or
+in Python substitute the GEMV profile builders with
+`requirements.operation_requirements({**BUILDERS, **fp8_variant_builders("l3-ftz")})`.
+`python3 -m tools.pud_operation_generator.fp8_corrected_report` prints the cost
+table. Costs and the definitions are in
+[the cost investigation](../../docs/pud/references/investigations/2026-11-20-fp8-corrected-arithmetic-cost.md).
 
 ## Generate and validate traces
 

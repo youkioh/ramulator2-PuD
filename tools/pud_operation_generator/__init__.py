@@ -8,6 +8,12 @@ from .fp8 import (
     build_e5m2_add,
     build_e5m2_mul,
 )
+from .fp8_corrected import (
+    CORRECTED_FP8_BUILDERS,
+    CORRECTED_FP8_PROFILES,
+    build_corrected,
+    fp8_variant_builders,
+)
 from .integer import (
     build_int4_add,
     build_int4_mul,
@@ -45,6 +51,10 @@ __all__ = [
     "build_e5m2_mul",
     "build_e4m3_add",
     "build_e4m3_mul",
+    "CORRECTED_FP8_BUILDERS",
+    "CORRECTED_FP8_PROFILES",
+    "build_corrected",
+    "fp8_variant_builders",
     "PhysicalLoweringError",
     "PhysicalRowLayout",
     "NormalizedProgram",

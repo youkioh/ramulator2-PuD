@@ -19,6 +19,7 @@ from .fp8 import (
     build_e5m2_add,
     build_e5m2_mul,
 )
+from .fp8_corrected import CORRECTED_FP8_BUILDERS, CORRECTED_FP8_PROFILES
 from .integer import (
     build_int4_add,
     build_int4_mul,
@@ -59,8 +60,10 @@ BUILDERS = {
 
 
 def build(name):
-    """Build one of the eight supported operation profiles."""
-    return BUILDERS[name]()
+    """Build a default profile or an opt-in corrected FP8 variant."""
+    if name in BUILDERS:
+        return BUILDERS[name]()
+    return CORRECTED_FP8_BUILDERS[name]()
 
 
 def _load_physical_layouts(path, selected, parser):
@@ -115,8 +118,11 @@ def main():
     parser.add_argument(
         "--only",
         nargs="+",
-        choices=list(PROFILES),
-        help="generate only the selected profiles",
+        choices=list(PROFILES) + list(CORRECTED_FP8_PROFILES),
+        help=(
+            "generate only the selected profiles; opt-in corrected FP8 variants "
+            "(fp8-<format>-<op>-<level>[-opt]) are never selected by default"
+        ),
     )
     parser.add_argument(
         "--library-check",

@@ -14,10 +14,15 @@ BUILDERS = {
 }
 
 
-def operation_requirements():
-    """Derive counts from the actual lowered programs, without arithmetic replay."""
+def operation_requirements(builders=None):
+    """Derive counts from the actual lowered programs, without arithmetic replay.
+
+    ``builders`` defaults to the six GEMV profiles. A caller may pass a mapping
+    that substitutes opt-in corrected FP8 variants under the same profile
+    names, e.g. ``{**BUILDERS, **fp8_variant_builders("l3-ftz")}``.
+    """
     profiles = {}
-    for name, factory in BUILDERS.items():
+    for name, factory in (BUILDERS if builders is None else builders).items():
         program = factory()
         lowered = lower_to_physical(program, make_default_physical_layout(program))
         profiles[name] = {
