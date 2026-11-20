@@ -1,0 +1,292 @@
+"""Phase-5 sweep driver: every e2e result of the results report (WU5.2-WU5.3).
+
+Each *series* is a list of e2e configurations (``tools.pud_du_generator.e2e``
+``make_config``); this script runs them through ``e2e.compose`` (cached under
+``--out``, default ``build/pud-e2e/p5``) with ``--jobs`` workers and writes
+one compact CSV per series to ``experiments/pud_e2e_results/data/``.
+
+Report: docs/pud/references/investigations/2026-11-20-e2e-attention-energy-results.md
+
+Reproduce everything (about 1-2 h on 48 cores; cached runs are reused):
+
+  python -m experiments.pud_e2e_results.sweep --series all --jobs 48
+  python -m experiments.pud_e2e_results.calibrate          # WU5.1 streaming/energy calibrations
+  python -m experiments.pud_e2e_results.report             # figures + tables
+
+Loads ("load" column): ``F1`` = the W §9 shape (n_inst = B*H_kv/C_sys = 16,
+L = 2048); ``Fn`` multiplies the batch B by n (n_inst x n); ``Bn`` sets the batch to
+n; ``Ln`` sets the context length to n. A larger batch keeps the full-size weight phases (they
+do not depend on B) and scales the QKV input bytes and layer FLOPs with B.
+"""
+import argparse
+import csv
+from concurrent.futures import ProcessPoolExecutor, as_completed
+import itertools
+from pathlib import Path
+import sys
+import traceback
+
+from tools.pud_du_generator import e2e
+from tools.pud_du_generator.layout import DuLayout, LayoutError
+from tools.pud_du_generator.shapes import SHAPES
+
+HERE = Path(__file__).resolve().parent
+DATA = HERE / "data"
+DEFAULT_OUT = Path("build/pud-e2e/p5")
+SHAPE_NAMES = ("gpt3-6.7b", "llama3.1-8b", "llama3.1-70b")
+POW2 = (1, 2, 4, 8, 16, 32, 64, 128)
+K_PAGE = (1, 2, 4, 8, 16)
+K_ALL = K_PAGE + (64,)  # 64 = ideal flag (k64-ideal)
+HEADLINE = "llama3.1-8b"
+
+
+def shape_for(name, load):
+    """Shape dict of a W §9 shape at a load label (F<n>: batch x n; L<n>: context n)."""
+    dims = dict(SHAPES[name])
+    if load == "F1":
+        return name, None
+    if load.startswith("F"):
+        dims["B"] *= int(load[1:])
+    elif load.startswith("B"):
+        dims["B"] = int(load[1:])
+    elif load.startswith("L"):
+        dims["L"] = int(load[1:])
+    else:
+        raise ValueError(load)
+    return f"{name}-{load}", dims
+
+
+def config(name, load="F1", fmt="fp8-e4m3", du=(4, 8), k=1, *, variant="l0", host=None, energy=None,
+           **kw):
+    label, dims = shape_for(name, load)
+    shape = label if dims is None else dict(dims, name=label)
+    return e2e.make_config(shape, fmt, du, k, arith_variant=variant, ideal_salp=k > 16, host=host,
+                           energy=energy, **kw)
+
+
+def feasible(cfg):
+    """Layout-only feasibility (W §7 rules; cheaper than building the workload)."""
+    sz = cfg["sizes"]
+    d_s, u_s, d_c, u_c = cfg["du"]
+    try:
+        DuLayout(cfg["format"], L=sz["L"], G=sz["G"], n_inst=sz["n_inst"], d_s=d_s, u_s=u_s, d_c=d_c,
+                 u_c=u_c, k=cfg["k"], ideal_salp=cfg["ideal_salp"], arith_variant=cfg["arith_variant"],
+                 optimized_add=cfg["optimized_add"] if cfg["arith_variant"] != "l0" else True)
+    except LayoutError:
+        return False
+    return True
+
+
+def grid(name, load, fmt="fp8-e4m3", variant="l0", ks=K_ALL, max_du=None, **kw):
+    """Every feasible (d,u) (with (d_c,u_c) = (d_s,u_s)) x k (optionally d*u <= max_du)."""
+    out = []
+    for d, u, k in itertools.product(POW2, POW2, ks):
+        if max_du and d * u > max_du:
+            continue
+        c = config(name, load, fmt, (d, u), k, variant=variant, **kw)
+        if feasible(c):
+            out.append(c)
+    return out
+
+
+def _tag(cfgs, **tags):
+    return [(c, dict(tags)) for c in cfgs]
+
+
+def series_definitions():
+    """{series: [(config, tags)]}; tags are extra CSV columns."""
+    s = {}
+    # WU5.3 headline grids (FP8 E4M3, existing arithmetic L0).
+    for load in ("F1", "F4"):
+        s[f"grid-e4m3-{load}"] = [x for n in SHAPE_NAMES for x in _tag(grid(n, load), load=load)]
+    s["grid-e4m3-L8192"] = _tag(grid(HEADLINE, "L8192"), load="L8192")
+    # F16 (256 instances): d*u <= 16 plus (2,16), the best d*u = 32 point at F1
+    # and F4 (1.6-5x slower than the best there). Larger-d points need >10 GB
+    # per simulation at this load and are never competitive at F1/F4.
+    s["grid-e4m3-F16"] = [x for n in SHAPE_NAMES
+                          for x in _tag([c for c in grid(n, "F16")
+                                         if c["du"][0] * c["du"][1] <= 16 or c["du"][:2] == [2, 16]],
+                                        load="F16")]
+    # Corrected FP8 (opt-in l3-ftz with the optimized adder) comparison series.
+    s["grid-e4m3-l3ftz-F1"] = [x for n in SHAPE_NAMES for x in _tag(grid(n, "F1", variant="l3-ftz"), load="F1")]
+    s["grid-e4m3-l3ftz-F4"] = _tag(grid(HEADLINE, "F4", variant="l3-ftz"), load="F4")
+    # Secondary formats.
+    for fmt in ("int8", "fp8-e5m2"):
+        s[f"grid-{fmt}-F1"] = [x for n in SHAPE_NAMES for x in _tag(grid(n, "F1", fmt), load="F1")]
+    s["grid-int8-F4"] = _tag(grid(HEADLINE, "F4", "int8"), load="F4")
+    # 2-Bank transfer finding: row-major WR/RD record order (sensitivity).
+    s["order-row"] = [x for load in ("F1", "F4")
+                      for x in _tag(grid(HEADLINE, load, ks=K_PAGE, transfer_order="row"), load=load)]
+    # V1 row-set weak scaling and V4 units-per-DIMM / sequence-length linearity:
+    # llama3.1-8b (4,8) k=1 (8 instances per row-set at L=2048).
+    v = []
+    for batch in (8, 16, 32, 64, 128, 256, 512):
+        load = "F1" if batch == 16 else f"B{batch}"
+        v.append((config(HEADLINE, load, du=(4, 8)), dict(load=load, check="V1V4-batch")))
+    for L in (4096, 8192, 16384):
+        v.append((config(HEADLINE, f"L{L}", du=(4, 8)), dict(load=f"L{L}", check="V4-L")))
+    for f in ("F1", "F4", "F16"):
+        v.append((config(HEADLINE, f, du=(1, 4)), dict(load=f, check="V4-batch-1x4")))
+    s["validate-scaling"] = v
+    # V5 refresh on/off.
+    s["validate-refresh"] = [(config(HEADLINE, load, du=du, k=k, refresh=r), dict(load=load, check="V5"))
+                             for load, du, k in (("F1", (1, 4), 1), ("F1", (4, 8), 1), ("F4", (1, 4), 4))
+                             for r in (True, False)]
+    # Sensitivities at the headline points (filled in from the grids' best points).
+    sens = []
+    # Best (d,u) per k of the grids: F1 (1,4) at k = 1 and 4; F4 (1,16) at k = 1, (2,4) at k = 4.
+    points = [("F1", (1, 4), 1), ("F1", (1, 4), 4), ("F4", (1, 16), 1), ("F4", (2, 4), 4)]
+    for load, du, k in points:
+        def add(tag, **kw):
+            c = config(HEADLINE, load, du=du, k=k, **kw)
+            if feasible(c):
+                sens.append((c, dict(load=load, sensitivity=tag)))
+        add("default")
+        for idle, active in ((25, 75), (100, 300), (50, 250)):
+            add(f"host_power={idle}/{active}", host=dict(p_idle_w=idle, p_active_w=active))
+        for rate in (256, 4096, 0):
+            add(f"host_accumulate_rate={rate}", host=dict(host_accumulate_rate=rate))
+        for eta in (0.6, 1.0):
+            add(f"eta_mem={eta}", host=dict(eta_mem=eta))
+        add("io_energy_pj_per_bit=5.5", energy=dict(io_energy_pj_per_bit=5.5))
+        add("transfer_granularity=row_burst", transfer_granularity="row_burst")
+        add("transfer_order=row", transfer_order="row")
+        if k > 1:
+            for p in (2, 5, 10):
+                add(f"salp_penalty={p}", controller=dict(pud_salp_local_edge_penalty=p))
+    s["sensitivity"] = sens
+    # Host accumulation rate x full grid (where host cost overtakes depends on it).
+    s["grid-acc-rate"] = [x for load in ("F1", "F4") for rate in (256, 4096)
+                          for x in _tag(grid(HEADLINE, load, ks=K_PAGE, host=dict(host_accumulate_rate=rate)),
+                                        load=load, sensitivity=f"host_accumulate_rate={rate}")]
+    return s
+
+
+# ---- compact CSV row ---------------------------------------------------------------
+def _phase_ck_per_burst(result, kind):
+    phases = [p for p in result["phases"] if p["kind"] == kind and p["bursts"]]
+    bursts = sum(p["bursts"] for p in phases)
+    return sum(p["cycles"] for p in phases) / bursts if bursts else None
+
+
+COLUMNS = (
+    "shape", "format", "arith_variant", "d_s", "u_s", "d_c", "u_c", "k", "variant", "transfer_granularity",
+    "transfer_order", "salp_local_edge_penalty", "refresh", "L", "G", "n_inst", "row_set_count",
+    "sequential_row_sets_per_bank", "host_adds", "latency.ns", "latency.headline_ns.pud",
+    "latency.headline_ns.readback", "latency.headline_ns.host_accumulation", "latency.headline_ns.write",
+    "latency.headline_ns.host_other", "latency.breakdown_ns.pud_score", "latency.breakdown_ns.pud_context",
+    "throughput.core_flops_per_s_system", "throughput.layer_flops_per_s_system", "throughput.tokens_per_s",
+    "energy_nj.pud_dynamic", "energy_nj.pud_dynamic_upper", "energy_nj.conventional", "energy_nj.io",
+    "energy_nj.background", "energy_nj.background_upper", "energy_nj.refresh", "energy_nj.dram_total",
+    "energy_nj.dram_total_upper", "energy_nj.host_traffic_dram_analytical", "energy_nj.host",
+    "flops_per_j.core", "flops_per_j.core_with_host", "flops_per_j.layer", "flops_per_j.layer_with_host",
+    "flops_per_j.core_upper", "flops_per_j.layer_with_host_upper", "power.dimm_average_mw",
+    "power.system_average_w", "power.system_average_without_host_w",
+    "power.peak.tFAW.dimm_total_mw", "power.peak.tFAW.dimm_total_upper_mw", "power.peak.tFAW.vs_idd7_envelope",
+    "power.peak.tFAW.vs_tfaw_envelope", "power.peak.tFAW.vs_idd7_envelope_upper",
+    "power.peak.tRC.dimm_total_mw", "power.peak.1us.dimm_total_mw", "power.peak.1us.vs_idd7_envelope",
+    "power.peak.tFAW.system_w", "bus.utilization", "bus.max_phase_utilization", "bus.flagged",
+    "data_movement.wr_bytes", "data_movement.rd_bytes", "cross_check.total_ns",
+    "cross_check.transfer_efficiency", "comparison.analytical_ns", "comparison.simulated_ns",
+    "comparison.speedup_vs_simulated", "comparison.speedup_vs_analytical",
+    "comparison.energy_ratio_vs_simulated.layer_with_host", "comparison.energy_ratio_vs_simulated.core",
+    "prior_art.total_nj", "refreshes",
+)
+
+
+def compact_row(result, tags):
+    flat = e2e.flat_row(result)
+    row = dict(tags)
+    for name in COLUMNS:
+        row[name] = flat.get(name)
+    row["banks_used"] = result["manifest"]["banks_used"]
+    row["wr_ck_per_burst"] = _phase_ck_per_burst(result, "wr")
+    row["rd_ck_per_burst"] = _phase_ck_per_burst(result, "rd")
+    row["refreshes"] = result.get("refreshes")
+    base = (result.get("baselines") or {}).get("simulated")
+    if base:
+        for key in ("pud", "readback", "host_accumulation", "write", "host_other"):
+            row[f"baseline.headline_ns.{key}"] = base["latency"]["headline_ns"][key]
+        row["baseline.flops_per_j.layer_with_host"] = base["flops_per_j"]["layer_with_host"]
+        row["baseline.flops_per_j.layer"] = base["flops_per_j"]["layer"]
+        row["baseline.energy_nj.dram_total"] = base["energy_nj"]["dram_total"]
+        row["baseline.energy_nj.host"] = base["energy_nj"]["host"]
+        row["baseline.power.dimm_average_mw"] = base["power"]["dimm_average_mw"]
+        row["baseline.power.peak.tFAW.dimm_total_mw"] = base["power"]["peak"]["tFAW"]["dimm_total_mw"]
+        row["baseline.bus.utilization"] = base["bus"]["utilization"]
+        row["baseline.rd_ck_per_burst"] = _phase_ck_per_burst(base, "rd")
+    row["key"] = result["key"]
+    # 6 significant digits keep the committed CSVs small (tables quote <= 4).
+    return {k: float(f"{v:.6g}") if isinstance(v, float) else v for k, v in row.items()}
+
+
+def _run(job):
+    cfg, out = job
+    try:
+        return e2e.compose(cfg, out, baseline_mode="simulated"), None
+    except Exception:  # report and continue: one failed point must not lose the sweep
+        return None, traceback.format_exc()
+
+
+def run_series(name, items, out, jobs):
+    out.mkdir(parents=True, exist_ok=True)
+    # Shared processor-only baselines first (one per shape/host/energy config).
+    seen = set()
+    for cfg, _ in items:
+        bkey = e2e.config_key({k: v for k, v in cfg.items()
+                               if k not in ("format", "du", "k", "ideal_salp", "arith_variant",
+                                            "optimized_add", "transfer_granularity", "transfer_order",
+                                            "controller")}, extra="baseline")
+        if bkey not in seen:
+            seen.add(bkey)
+            e2e.baseline(cfg, out, "simulated")
+    rows, failures = [None] * len(items), []
+    with ProcessPoolExecutor(jobs) as pool:
+        futures = {pool.submit(_run, (cfg, out)): i for i, (cfg, _) in enumerate(items)}
+        for n, future in enumerate(as_completed(futures), 1):
+            i = futures[future]
+            result, error = future.result()
+            if error:
+                failures.append((e2e.run_name(items[i][0]), error))
+                print(f"[{name}] FAILED {e2e.run_name(items[i][0])}\n{error}", file=sys.stderr)
+                continue
+            rows[i] = compact_row(result, items[i][1])
+            if n % 10 == 0 or n == len(items):
+                print(f"[{name}] {n}/{len(items)}", file=sys.stderr, flush=True)
+    rows = [r for r in rows if r]
+    DATA.mkdir(parents=True, exist_ok=True)
+    fields = list(dict.fromkeys(k for r in rows for k in r))
+    with open(DATA / f"{name}.csv", "w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+    return len(rows), failures
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--series", nargs="+", default=["all"])
+    p.add_argument("--jobs", type=int, default=8)
+    p.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    p.add_argument("--list", action="store_true", help="print series sizes and exit")
+    args = p.parse_args(argv)
+    defs = series_definitions()
+    order = ("grid-e4m3-F1", "grid-e4m3-F4", "validate-scaling", "validate-refresh", "sensitivity",
+             "grid-e4m3-l3ftz-F1", "grid-int8-F1", "grid-fp8-e5m2-F1", "grid-e4m3-L8192", "grid-e4m3-l3ftz-F4",
+             "grid-int8-F4", "order-row", "grid-acc-rate", "grid-e4m3-F16")
+    names = sorted(defs, key=lambda n: order.index(n) if n in order else len(order)) \
+        if args.series == ["all"] else args.series
+    if args.list:
+        for n in names:
+            print(n, len(defs[n]))
+        return 0
+    bad = 0
+    for n in names:
+        count, failures = run_series(n, defs[n], args.out, args.jobs)
+        print(f"{n}: {count} rows, {len(failures)} failures")
+        bad += len(failures)
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
