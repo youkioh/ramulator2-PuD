@@ -19,11 +19,14 @@ namespace Ramulator {
 
 namespace {
 
-// WU2.2 seam (k scaling): the subarray-set size k of a request. Until the
-// Phase-1 k-set request field exists, every request covers one subarray.
-// This is the only place the plugin reads k.
-inline int pud_energy_request_subarray_count(const Request& /*req*/) {
-  return 1;
+// The subarray-set size k of a request (decision E §4): the shared
+// origin.subarray_count of its operands (validation requires every operand
+// to carry the same (bank, subarray, k)). Requests without PuD locations,
+// i.e. conventional and refresh traffic, cover one subarray. This is the only
+// place the plugin reads k.
+inline int pud_energy_request_subarray_count(const Request& req) {
+  if (!req.pud_locations || req.pud_locations->operands.empty()) return 1;
+  return req.pud_locations->operands.front().location.origin.subarray_count;
 }
 
 constexpr int kMaxKSlots = 8;  // k = 1, 2, 4, ..., 128
@@ -167,15 +170,17 @@ class PuDEnergy : public IControllerPlugin, public Implementation {
     const int cmd = req.command;
     Role role = m_cmd_role[cmd];
     const Clk_t clk = m_ctrl->m_clk;
-    const int k = pud_energy_request_subarray_count(req);
-    const int slot = k_slot(k);
     const bool pud_req = is_pud_request_type(req.type_id);
     const bool occurrence = pud_req && req.command == req.final_command;
+    const int k = pud_req ? pud_energy_request_subarray_count(req) : 1;
 
     if (role == RolePREpb && occurrence && req.occurrence_index >= 1) {
       role = is_movement_request_type(req.type_id) ? RolePREpb_MOV : RolePREpb_PUD;
     }
-    m_counts[role][slot]++;
+    // command_counts are keyed by the k that scales the command's energy:
+    // only PuD-phase roles scale; a conventional role (e.g. the preparatory
+    // PREpb of a k-set request) is always counted at k = 1.
+    m_counts[role][m_is_pud_role[role] ? k_slot(k) : 0]++;
     ++m_issued_in_window;
 
     const int bank = bank_index(req.addr_vec);
@@ -673,7 +678,7 @@ class PuDEnergy : public IControllerPlugin, public Implementation {
     out << fmt::format("  \"tck_ps\": {},\n  \"cycles\": {},\n  \"chips\": {},\n  \"ranks\": {},\n"
                        "  \"banks_per_rank\": {},\n",
                        num(m_tck_ps), m_ticks, m_chips, m_ranks, m_banks_per_rank);
-    out << fmt::format("  \"subarray_count_source\": \"{}\",\n", "fixed_k1_until_wu2.2");
+    out << fmt::format("  \"subarray_count_source\": \"{}\",\n", "request_operands");
 
     out << "  \"constants\": {\n";
     std::vector<std::string> rows;

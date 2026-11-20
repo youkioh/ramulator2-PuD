@@ -229,6 +229,19 @@ count.
 - Prior-art tool: requests keyed `(type, k, destinations)`, read from a
   `PUD_TRACE` (versions 1–3) or from controller statistics (RowCopy
   destination counts must then be supplied).
+- `k` (WU2.2): the plugin reads `origin.subarray_count` of the request's
+  first operand (validation requires all operands to share it); requests
+  without PuD locations have `k = 1`. The record reports
+  `subarray_count_source: "request_operands"`.
+- The `k` key of `command_counts` is the `k` that scales the command: PuD
+  phase roles (`ACT_PUD*`, `N`, `PREpb_PUD`) are counted under the request's
+  `k`; every other role (conventional, the preparatory `PREpb` of a `k`-set
+  request, movement, `other`) under `k = 1`, and is never `k`-scaled.
+- The §4 SALP term covers each `k`-set context from its first PuD occurrence
+  issue to its terminal `PREpb` issue (the preparatory `PREpb` is a
+  prerequisite, not an occurrence, as for §5 residency); overlapping contexts
+  add their `k-1`. Peak windows include the primary/upper `k` scaling of
+  dynamic energy and the SALP term in both total series.
 
 Rationale
 

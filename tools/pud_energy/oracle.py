@@ -4,6 +4,9 @@ Recomputes every dynamic energy category, and the background categories, from
 the record's ``constants``, timing values, ``command_counts`` and residency,
 independently of the plugin's derived values. The arithmetic mirrors the
 plugin's (decision E §2-§5), so equality holds to floating-point tolerance.
+PuD-phase counts are keyed by the request's ``k`` and scaled per E §4
+(primary ``0.496 + 0.504k``, upper ``k``); conventional roles are never
+``k``-scaled (their counts sum over every key).
 """
 import argparse
 import json
