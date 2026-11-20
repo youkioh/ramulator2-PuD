@@ -173,9 +173,23 @@ void ControllerBase::init_base() {
   m_device.init(DRAMSpec::create(dram_impl, m_config));
   m_device.m_pud_salp_local_edge_penalty = salp_local_edge_penalty;
   if (m_write_completion_delay) {
-    // Data-bus completion of the write burst, mirroring read_latency (nCL + nBL).
-    m_write_completion_latency =
-        m_device.m_spec->get_timing_value("nCWL") + m_device.m_spec->get_timing_value("nBL");
+    // Data-bus completion of the write burst, mirroring read_latency. The
+    // write-latency/burst names follow each spec's own WR->PRE write-data end
+    // (WL + BL + nWR): nCWL + nBL (DDR3/4/5, GDDR6, HBM1-4), nWL + nBL
+    // (GDDR7), nCWL + nBL_min (LPDDR5). Specs without one unambiguous pair are
+    // rejected: LPDDR6 starts write recovery at nWL + nBL_max but reads and
+    // WCK use nBL_min.
+    const DRAMSpec& spec = *m_device.m_spec;
+    const bool has_cwl = spec.has_timing("nCWL");
+    const bool has_wl = spec.has_timing("nWL");
+    if (spec.has_timing("nBL") && has_cwl != has_wl) {
+      m_write_completion_latency = spec.get_timing_value(has_cwl ? "nCWL" : "nWL") + spec.get_timing_value("nBL");
+    } else if (spec.standard_name == "LPDDR5") {
+      m_write_completion_latency = spec.get_timing_value("nCWL") + spec.get_timing_value("nBL_min");
+    } else {
+      throw std::runtime_error("write_completion_delay is not supported for DRAM standard '" + spec.standard_name +
+                               "': no unambiguous write-latency/burst timing pair");
+    }
   }
 
   // Cache frequently-used lookups
