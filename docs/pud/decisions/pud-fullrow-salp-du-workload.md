@@ -196,7 +196,10 @@ The Llama 3.1 70B batch is not in the slides; 16 is an assumption.
   them and does not change their outputs. The Accepted no-SALP rules continue
   to govern every `k = 1` request and every existing path.
 
-**12. Implementation notes / refinements** ([P], Phase 1, 2026-11-20)
+**12. Implementation notes / refinements** ([P], 2026-11-20; each is the option
+most consistent with §1–§10)
+
+*Substrate (Phase 1, controller and resolver):*
 
 - Geometry vs. policy: `LocationResolver::resolve` rejects `k < 1` and
   `s0 + k > subarrays_per_bank` at construction (a region outside the Bank has
@@ -218,6 +221,44 @@ The Llama 3.1 70B batch is not in the slides; 16 is an assumption.
   (every controller); invalid values are rejected at construction.
 - The command trace (CmdTraceRecorder) records the first subarray's row; `k`
   is read from `Request::pud_locations->operands[0].location.origin.subarray_count`.
+
+*Generator (WU3.1/WU3.2, `tools/pud_du_generator/`):*
+
+- *Meaning of `k`.* `k` widens one row-set to `k*65536` columns; columns,
+  including those of a single instance, are split across the set's
+  subarrays in `beta` order. A larger `k` therefore lets the same work use a
+  smaller `(d,u)` (fewer sequential MUL/ADD per row-set) at the price of more
+  partial sums (`128*L/d` per query and instance) read and added by the host.
+  It is not replication of independent instances. Every layout reports
+  `min_subarrays = ceil(total columns / 65536)`, `k_single_step` (smallest
+  power-of-two `k` with at most one row-set per Bank), row-set count,
+  sequential row-sets per Bank, partial-sum bytes, and host-add counts, for
+  the joint `(d,u)` x `k` sweep.
+- *Admitted `k`.* 1, 2, 4, 8, 16; 32 and 64 only with the ideal flag.
+- *Bank context.* Flat Bank `f` (row-set `r mod 16`) is
+  `(Channel 0, Rank 0, BankGroup f mod 4, Bank f div 4)`, so consecutive
+  row-sets alternate Bank groups.
+- *Column and slot order.* Instance column `col = t*(n/d) + c` (tile-major,
+  chunk inner); vector slot `(j, i)` is slot index `j*d + i`; constant rows
+  are the sorted constant names (`CONST_ONE`, `CONST_ZERO`).
+- *Operand roles.* MUL A = input slot, B = vector slot; ADD A = accumulator,
+  B = `P`. The Score and Context programs are one local-row stream each,
+  shared by every row-set and query.
+- *Context tiles.* `L/d_c` must divide 65,536 (tiles never straddle a
+  subarray); rejected otherwise.
+- *Transfer groups.* A group is (phase, operand, instance); its cells are the
+  operand's slots x the instance's columns. In `ideal` mode it is charged
+  `ceil(bytes/64)` bursts, placed as the first touched (row-set, Bank row,
+  burst) triples in ascending order; `row_burst` charges every touched
+  triple. When an instance's per-row column range is not burst-aligned (only
+  toy shapes; never the three §9 shapes) the ideal placement of two
+  instances can name the same burst; byte and burst totals stay exact.
+- *Host number handling for functional replay.* Partial sums decode as INT8
+  two's complement, or FP8 with exponent field 0 as signed zero, E4M3
+  `S.1111.111` as NaN, E5M2 exponent 31 as inf/NaN. FP32 fold in ascending
+  column order, then `1/sqrt(128)` and float32 softmax. S is encoded as the
+  nearest of {0, positive normals} (ties to the smaller, saturating) for FP8,
+  or with a per-row scale `max/127` and round-half-even for INT8.
 
 Rationale
 
@@ -267,6 +308,8 @@ Evidence
 - Burst mapping: `src/ramulator/dram/pud_location_ddr4.cpp` profile (identity
   `burst_to_group`, `bit_to_slot`, `group_position_to_column`) and
   `LocationResolver::resolve`/`inverse`.
+- O10 p.21 and p.23 data-movement tables (read from the deck's PDF text
+  layer) are encoded cell by cell in `tools/pud_du_generator/test_du.py`.
 - The `k`-set timing equality, aligned sets, and the 70B batch are project
   assumptions, not source facts.
 
@@ -279,3 +322,14 @@ Open issues
 - PAGE's activation-buffer input broadcast (a second circuit change) is not
   modeled; if adopted later it changes the transfer sets.
 - Burst-major enumeration is a modeled placement, not vendor wiring.
+- FP8 numerical fidelity of Context is not established. Softmax outputs
+  below the E4M3 minimum normal encode as 0; MUL then produces exponent-0
+  results with nonzero fraction, and the Accepted FP8 ADD is outside its
+  comparison domain for such inputs (e.g. E4M3 `ADD(0x84, 0x03) = 0xE8`,
+  -64). Functional replay is bit-exact to the existing scalar transcription;
+  only accuracy against real arithmetic is open.
+- Row budget vs O10 p.20: the deck's `d(u+1) <= 58` (512 rows, one PS slot)
+  differs from §7 (1,024 rows, `u` PS slots, Score and Context together). The
+  deck's data-movement tables (p.21, p.23) are reproduced exactly as bytes;
+  with default `(d_c,u_c) = (d_s,u_s)`, FP8 E4M3 `(1,32)` needs 1,080 rows and
+  is feasible only with another Context pair (e.g. `(4,8)`).

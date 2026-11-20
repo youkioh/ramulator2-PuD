@@ -1,0 +1,355 @@
+"""d/u layout allocator: feasibility, local rows, bitlines, row-sets, transfers.
+
+Contract: W §3, §7, §9, §10 and H §2 (transfer sets and burst rule). Pure
+placement; arithmetic lowering lives in ``operations``.
+"""
+from dataclasses import dataclass
+from functools import lru_cache
+import math
+
+import numpy as np
+
+from tools.pud_operation_generator.requirements import BUILDERS, operation_requirements
+
+D_HEAD = 128
+FORMATS = {
+    "int8": ("int8-add", "int8-mul"),
+    "fp8-e4m3": ("fp8-e4m3-add", "fp8-e4m3-mul"),
+    "fp8-e5m2": ("fp8-e5m2-add", "fp8-e5m2-mul"),
+}
+TRANSFER_GRANULARITIES = ("ideal", "row_burst")
+# W §3: pud_subarray_set_max permits these; larger powers of two need the ideal flag.
+PAGE_K = (1, 2, 4, 8, 16)
+BURST_BYTES = 64
+
+
+class LayoutError(ValueError):
+    """A (shape, format, d/u, k) configuration the d/u family rejects."""
+
+
+def variant_label(k):
+    """W §1 label carried by every result record."""
+    if k == 1:
+        return "k1-prada"
+    if k in PAGE_K:
+        return f"k{k}-page-decoder"
+    return f"k{k}-ideal"
+
+
+def _pow2(value):
+    return type(value) is int and value > 0 and not value & (value - 1)
+
+
+@lru_cache(None)
+def du_geometry():
+    """DDR4 8Gb x8 one-rank geometry from the C++ placement profile."""
+    from tools.pud_gemv_generator.generator import placement_profile
+    p = placement_profile("DDR4-packed")
+    if (p["bank_levels"] != ["Channel", "Rank", "BankGroup", "Bank"] or
+            p["bank_sizes"] != [1, 1, 4, 4] or p["chips"] != 8 or p["mats_per_chip"] != 16 or
+            p["cells_per_mat_row"] != 512 or p["hffs_per_mat"] != 4 or
+            p["rows_per_subarray"] != 1024 or p["rows_per_bank"] != 65536):
+        raise LayoutError("d/u layout requires the one-rank DDR4 8Gb x8 profile")
+    logical_mats = p["chips"] * p["mats_per_chip"]
+    row_bits = logical_mats * p["cells_per_mat_row"]
+    burst_bits = BURST_BYTES * 8
+    # W §7 L4: one burst = one Group of H positions in every logical mat
+    # (profile burst_to_group and bit_to_slot are identities).
+    if burst_bits != logical_mats * p["hffs_per_mat"]:
+        raise LayoutError("burst does not cover one Group in every logical mat")
+    return dict(
+        name=p["name"], bank_levels=tuple(p["bank_levels"]), bank_sizes=tuple(p["bank_sizes"]),
+        bank_groups=p["bank_groups"], banks=p["bank_groups"] * p["banks_per_group"],
+        rows_per_subarray=p["rows_per_subarray"],
+        subarrays_per_bank=p["rows_per_bank"] // p["rows_per_subarray"],
+        logical_mats=logical_mats, cells_per_mat_row=p["cells_per_mat_row"],
+        hffs_per_mat=p["hffs_per_mat"], row_bits=row_bits, burst_bits=burst_bits,
+        bursts_per_row=row_bits // burst_bits,
+        group_position_to_column=tuple(p["group_position_to_column"]),
+    )
+
+
+@lru_cache(None)
+def arithmetic_requirements(fmt):
+    """Constants, bits and shared temporary rows of the run format's ADD/MUL."""
+    if fmt not in FORMATS:
+        raise LayoutError("format must be one of " + ", ".join(FORMATS))
+    requirements = operation_requirements()
+    add, mul = FORMATS[fmt]
+    bits = requirements[mul]["output_rows"]
+    if any(requirements[n]["input_rows"] != 2 * bits or requirements[n]["output_rows"] != bits
+           for n in (add, mul)):
+        raise LayoutError("d/u requires fixed-width two-input ADD/MUL programs")
+    programs = {name: BUILDERS[name]() for name in (add, mul)}
+    constants = tuple(sorted(set().union(*(p.constants for p in programs.values()))))
+    temporaries = max(requirements[n]["additional_temporary_rows"] for n in (add, mul))
+    one = {p.one for p in programs.values()}
+    if len(one) != 1:
+        raise LayoutError("ADD/MUL disagree on the constant-one name")
+    return dict(add=add, mul=mul, bits=bits, constants=constants, one=one.pop(),
+                temporaries=temporaries,
+                temporary_rows={n: requirements[n]["additional_temporary_rows"] for n in (add, mul)},
+                primitive_count={n: requirements[n]["primitive_count"] for n in (add, mul)})
+
+
+@dataclass(frozen=True)
+class RowSet:
+    """W §7 execution unit: one Bank and one aligned k-subarray set."""
+    index: int
+    flat_bank: int
+    context: tuple
+    set_index: int
+    s0: int
+    k: int
+    beta_begin: int   # first global bitline of the row-set's capacity
+    used_columns: int  # bitlines of this row-set holding instance columns
+
+
+@dataclass(frozen=True)
+class TransferRecord:
+    """One serializable WR/RD record: bursts first_burst..first_burst+count-1."""
+    row_set: int
+    flat_bank: int
+    context: tuple
+    bank_row: int
+    first_burst: int
+    count: int
+
+
+@dataclass(frozen=True, eq=False)
+class TransferGroup:
+    """H §2: one operand of one instance in one transfer phase.
+
+    Cells are ``slots`` x ``betas`` (every bit row of each slot at each global
+    bitline). ``bursts`` is the charged count; ``records`` place exactly that
+    many bursts on the touched rows in ascending (row-set, Bank row, burst)
+    order.
+    """
+    operand: str
+    direction: str
+    instance: int
+    slots: tuple
+    local_rows: tuple
+    betas: np.ndarray
+    useful_bytes: int
+    touched_bursts: int
+    bursts: int
+    records: tuple
+
+
+class DuLayout:
+    """One (format, L, G, n_inst, d/u, k) placement of Score and Context."""
+
+    def __init__(self, fmt, *, L, G, n_inst, d_s, u_s, d_c=None, u_c=None, k=1,
+                 ideal_salp=False, transfer_granularity="ideal"):
+        g = self.geometry = du_geometry()
+        self.arith = arithmetic_requirements(fmt)
+        self.fmt = fmt
+        for name, value in (("L", L), ("G", G), ("n_inst", n_inst)):
+            if type(value) is not int or value <= 0:
+                raise LayoutError(f"{name} must be a positive integer")
+        d_c = d_s if d_c is None else d_c
+        u_c = u_s if u_c is None else u_c
+        for name, value in (("d_s", d_s), ("u_s", u_s), ("d_c", d_c), ("u_c", u_c)):
+            if not _pow2(value):
+                raise LayoutError(f"{name} must be a power of two")
+        if D_HEAD % d_s or L % u_s:
+            raise LayoutError("Score requires d_s | 128 and u_s | L")
+        if L % d_c or D_HEAD % u_c:
+            raise LayoutError("Context requires d_c | L and u_c | 128 (no tail handling)")
+        if d_s * u_s != d_c * u_c:
+            raise LayoutError("Score and Context must share columns: d_s*u_s == d_c*u_c")
+        self.L, self.G, self.n_inst = L, G, n_inst
+        self.d_s, self.u_s, self.d_c, self.u_c = d_s, u_s, d_c, u_c
+        self.score_tile_width = D_HEAD // d_s
+        self.context_tile_width = L // d_c
+        # Refinement: a Context tile must not straddle a subarray (W §7 Packing).
+        if g["row_bits"] % self.context_tile_width:
+            raise LayoutError("L/d_c must divide the subarray row width")
+        if not _pow2(k):
+            raise LayoutError("k must be a power of two")
+        if k not in PAGE_K and not (ideal_salp and k <= g["subarrays_per_bank"]):
+            raise LayoutError("k above 16 requires the ideal flag and k <= subarrays per Bank")
+        self.k, self.ideal_salp = k, ideal_salp
+        self.variant = variant_label(k)
+        if transfer_granularity not in TRANSFER_GRANULARITIES:
+            raise LayoutError("transfer_granularity must be 'ideal' or 'row_burst'")
+        self.transfer_granularity = transfer_granularity
+
+        # W §7 row budget and fixed local-row order.
+        bits = self.bits = self.arith["bits"]
+        C, T = len(self.arith["constants"]), self.arith["temporaries"]
+        regions = (("score_input", d_s), ("score_vector", d_s * u_s), ("score_ps", u_s),
+                   ("context_input", d_c), ("context_vector", d_c * u_c), ("context_ps", u_c),
+                   ("P", 1), ("X", 1))
+        self.constant_rows = {name: i for i, name in enumerate(self.arith["constants"])}
+        self.temporary_rows = tuple(range(C, C + T))
+        self.regions, row = {}, C + T
+        for name, count in regions:
+            self.regions[name] = (row, count)
+            row += bits * count
+        self.rows_used = row
+        slots = sum(count for _, count in regions)
+        self.row_budget = dict(constants=C, temporaries=T, slots=slots, bits=bits,
+                               rows=row, rows_per_subarray=g["rows_per_subarray"])
+        if row > g["rows_per_subarray"]:
+            raise LayoutError(f"row budget {row} exceeds {g['rows_per_subarray']} rows per subarray")
+
+        # W §7 columns, packing and Bank-first row-set assignment.
+        self.columns_per_instance = D_HEAD * L // (d_s * u_s)
+        self.total_columns = n_inst * self.columns_per_instance
+        capacity = k * g["row_bits"]
+        count = -(-self.total_columns // capacity)
+        banks = g["banks"]
+        if ((count - 1) // banks + 1) * k > g["subarrays_per_bank"]:
+            raise LayoutError("row-sets exceed the subarray sets of 16 Banks")
+        self.row_sets = tuple(
+            RowSet(r, r % banks, self.bank_context(r % banks), r // banks, (r // banks) * k, k,
+                   r * capacity, min(capacity, self.total_columns - r * capacity))
+            for r in range(count))
+        self._groups = {}
+
+    # ---- placement queries -------------------------------------------------
+    def bank_context(self, flat_bank):
+        """Refinement: flat Bank f -> (Channel 0, Rank 0, BankGroup f%4, Bank f//4)."""
+        groups = self.geometry["bank_groups"]
+        return (0, 0, flat_bank % groups, flat_bank // groups)
+
+    def slot_row(self, region, index=0):
+        first, count = self.regions[region]
+        if not 0 <= index < count:
+            raise IndexError(f"{region} slot {index} outside [0, {count})")
+        return first + self.bits * index
+
+    def bitline(self, beta):
+        """W §7 L4: global bitline -> row-set, subarray, rho, burst, mat, column."""
+        g = self.geometry
+        if not 0 <= beta < self.total_columns:
+            raise IndexError("bitline outside the instance columns")
+        r, local = divmod(beta, self.k * g["row_bits"])
+        sub, rho = divmod(local, g["row_bits"])
+        burst, within = divmod(rho, g["burst_bits"])
+        mat, h = divmod(within, g["hffs_per_mat"])
+        column = g["group_position_to_column"][burst * g["hffs_per_mat"] + h]
+        return dict(row_set=r, flat_bank=self.row_sets[r].flat_bank,
+                    subarray=self.row_sets[r].s0 + sub, rho=rho, burst=burst,
+                    logical_mat=mat, column=column)
+
+    def score_column(self, cols):
+        """Instance column -> (Score tile, chunk); keys t*u_s+j, dims c*d_s+i."""
+        return np.divmod(cols, self.score_tile_width)
+
+    def context_column(self, cols):
+        """Instance column -> (Context tile, chunk); channels t*u_c+j, tokens c*d_c+i."""
+        return np.divmod(cols, self.context_tile_width)
+
+    # ---- transfer sets (H §2) ---------------------------------------------
+    def transfer_groups(self, operand):
+        """Per-instance groups of one operand; identical for every query."""
+        if operand not in self._groups:
+            self._groups[operand] = tuple(self._make_group(operand, i) for i in range(self.n_inst))
+        return self._groups[operand]
+
+    OPERANDS = {"k_append": "WR", "v_append": "WR", "score_input": "WR", "score_ps": "RD",
+                "context_input": "WR", "context_ps": "RD"}
+
+    def _operand_cells(self, operand):
+        d_s, u_s, d_c, u_c, L = self.d_s, self.u_s, self.d_c, self.u_c, self.L
+        n = self.columns_per_instance
+        if operand == "k_append":
+            t, j = divmod(L - 1, u_s)
+            return ([("score_vector", j * d_s + i) for i in range(d_s)],
+                    t * self.score_tile_width + np.arange(self.score_tile_width))
+        if operand == "v_append":
+            c, i = divmod(L - 1, d_c)
+            return ([("context_vector", j * d_c + i) for j in range(u_c)],
+                    np.arange(D_HEAD // u_c) * self.context_tile_width + c)
+        if operand in ("score_input", "context_input"):
+            count = d_s if operand == "score_input" else d_c
+            return [(operand, i) for i in range(count)], np.arange(n)
+        if operand in ("score_ps", "context_ps"):
+            count = u_s if operand == "score_ps" else u_c
+            return [(operand, j) for j in range(count)], np.arange(n)
+        raise KeyError(operand)
+
+    def _make_group(self, operand, instance):
+        g = self.geometry
+        slots, cols = self._operand_cells(operand)
+        betas = (instance * self.columns_per_instance + cols).astype(np.int64)
+        local_rows = tuple(self.slot_row(*slot) + bit for slot in slots for bit in range(self.bits))
+        useful = len(slots) * len(cols) * self.bits // 8
+        bursts_per_set = self.k * g["bursts_per_row"]
+        touched = []
+        for global_burst in np.unique(betas // g["burst_bits"]).tolist():
+            r, rem = divmod(global_burst, bursts_per_set)
+            sub, burst = divmod(rem, g["bursts_per_row"])
+            base = (self.row_sets[r].s0 + sub) * g["rows_per_subarray"]
+            touched.extend((r, base + row, burst) for row in local_rows)
+        touched.sort()
+        charged = -(-useful // BURST_BYTES) if self.transfer_granularity == "ideal" else len(touched)
+        records = []
+        for r, bank_row, burst in touched[:charged]:
+            last = records[-1] if records else None
+            if last and last[0] == r and last[1] == bank_row and last[2] + last[3] == burst:
+                last[3] += 1
+            else:
+                records.append([r, bank_row, burst, 1])
+        records = tuple(TransferRecord(r, self.row_sets[r].flat_bank, self.row_sets[r].context,
+                                       row, first, count) for r, row, first, count in records)
+        return TransferGroup(operand, self.OPERANDS[operand], instance, tuple(slots), local_rows,
+                             betas, useful, len(touched), charged, records)
+
+    # ---- reporting ---------------------------------------------------------
+    def k_single_step(self):
+        """Smallest power-of-two k for which every Bank runs at most one row-set."""
+        g = self.geometry
+        k = 1
+        while k <= g["subarrays_per_bank"]:
+            if -(-self.total_columns // (k * g["row_bits"])) <= g["banks"]:
+                return k
+            k *= 2
+        return None
+
+    def transfer_bytes(self):
+        """H §2 per-step bytes (all instances), from the transfer groups."""
+        per = {op: sum(gr.useful_bytes for gr in self.transfer_groups(op)) for op in self.OPERANDS}
+        bursts = {op: sum(gr.bursts for gr in self.transfer_groups(op)) for op in self.OPERANDS}
+        G = self.G
+        return {
+            "kv_append_wr": per["k_append"] + per["v_append"],
+            "score_input_wr": G * per["score_input"], "score_ps_rd": G * per["score_ps"],
+            "context_input_wr": G * per["context_input"], "context_ps_rd": G * per["context_ps"],
+            "per_query": per, "bursts_per_query": bursts,
+        }
+
+    def host_adds(self):
+        """FP32 host-accumulation adds per step (all instances), W §8."""
+        score = self.G * self.L * (D_HEAD // self.d_s - 1)
+        context = self.G * D_HEAD * (self.L // self.d_c - 1)
+        return {"score": score * self.n_inst, "context": context * self.n_inst,
+                "total": (score + context) * self.n_inst}
+
+    def summary(self):
+        g = self.geometry
+        banks = g["banks"]
+        per_bank = {}
+        for rs in self.row_sets:
+            per_bank[rs.flat_bank] = per_bank.get(rs.flat_bank, 0) + 1
+        return {
+            "format": self.fmt, "L": self.L, "G": self.G, "n_inst": self.n_inst,
+            "d_s": self.d_s, "u_s": self.u_s, "d_c": self.d_c, "u_c": self.u_c,
+            "k": self.k, "ideal_salp": self.ideal_salp, "variant": self.variant,
+            "transfer_granularity": self.transfer_granularity,
+            "placement_profile": g["name"], "row_budget": dict(self.row_budget),
+            "columns_per_instance": self.columns_per_instance, "total_columns": self.total_columns,
+            "min_subarrays": -(-self.total_columns // g["row_bits"]),
+            "k_single_step": self.k_single_step(),
+            "row_set_count": len(self.row_sets), "banks_used": min(len(self.row_sets), banks),
+            "sequential_row_sets_per_bank": max(per_bank.values()),
+            "row_sets": [dict(index=rs.index, flat_bank=rs.flat_bank, context=list(rs.context),
+                              s0=rs.s0, k=rs.k, used_columns=rs.used_columns)
+                         for rs in self.row_sets],
+            "transfer_bytes": {key: value for key, value in self.transfer_bytes().items()
+                               if not isinstance(value, dict)},
+            "host_adds": self.host_adds(),
+        }
