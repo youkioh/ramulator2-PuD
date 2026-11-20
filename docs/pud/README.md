@@ -94,6 +94,8 @@ energy and end-to-end snapshots are:
 - [PAGE same-offset SALP](references/investigations/2026-11-20-page-same-offset-salp.md)
 - [scale-down validity](references/investigations/2026-11-20-scale-down-validity.md)
 - [circuit-change-free PuD gap](references/investigations/2026-11-20-circuit-change-free-pud-gap.md)
+- [corrected FP8 arithmetic cost](references/investigations/2026-11-20-fp8-corrected-arithmetic-cost.md)
+  (opt-in corrected FP8 ADD/MUL levels; exploration, not a decision)
 
 ## Plans (`plans/`)
 
