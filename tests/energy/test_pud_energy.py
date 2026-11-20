@@ -71,11 +71,14 @@ def d(record, name):
 
 # ---------------------------------------------------------------- reference
 
-def reference_per_cycle(record, issued, cycles):
+def reference_per_cycle(record, issued, cycles, k=1, upper=False):
     """Brute-force per-cycle energy (nJ) for conventional traffic and one
     isolated PuD request: dynamic spread uniformly over its interval from the
     issue cycle; rank active while any Bank is open (decision E §3, §5, §6).
-    ``issued`` is a list of (clk, command, bank, is_pud_occurrence)."""
+    ``issued`` is a list of (clk, command, bank, is_pud_occurrence). PuD
+    commands of a ``k``-subarray request scale by ``0.496 + 0.504k`` (or ``k``
+    when ``upper``) and add ``P_SALP_EXTRA*(k-1)`` while it is open (E §4)."""
+    factor = k if upper else 0.496 + 0.504 * k
     tck = record["tck_ps"] / 1000.0
     pud_e = {"ACT_PUD": 0.22 * d(record, "E"), "ACT_PUD_OC": 0.22 * d(record, "E"),
              "ACT_PUD_S": d(record, "E_ACT"), "ACT_PUD_S_OC": d(record, "E_ACT"),
@@ -105,28 +108,29 @@ def reference_per_cycle(record, issued, cycles):
             spread(dyn, clk, d(record, "nRP"), CHIPS * d(record, "E_PRE") * len(open_banks))
             open_banks.clear()
         elif cmd == "PREpb" and pud:
-            spread(dyn, clk, d(record, "nRP"), CHIPS * d(record, "E_PRE"))
+            spread(dyn, clk, d(record, "nRP"), CHIPS * d(record, "E_PRE") * factor)
             pud_live.discard(bank)
         elif cmd == "PREpb":
             spread(dyn, clk, d(record, "nRP"), CHIPS * d(record, "E_PRE"))
             open_banks.discard(bank)
         elif cmd in pud_e:
-            spread(dyn, clk, timings[pud_t[cmd]], CHIPS * pud_e[cmd])
+            spread(dyn, clk, timings[pud_t[cmd]], CHIPS * pud_e[cmd] * factor)
             pud_live.add(bank)
         else:
             raise AssertionError(cmd)
-        state_changes.append((clk, bool(open_banks or pud_live)))
+        state_changes.append((clk, bool(open_banks or pud_live), len(pud_live)))
     bg_act = CHIPS * d(record, "P_ACT_STBY") * tck / 1000.0
     bg_pre = CHIPS * d(record, "P_PRE_STBY") * tck / 1000.0
+    bg_salp = CHIPS * d(record, "P_SALP_EXTRA") * tck / 1000.0 * (k - 1)
     bg = [0.0] * (cycles + 2)
-    active = False
-    changes = iter(state_changes + [(cycles + 5, False)])
+    active, live = False, 0
+    changes = iter(state_changes + [(cycles + 5, False, 0)])
     nxt = next(changes)
     for c in range(1, cycles + 1):
         while nxt[0] == c:
-            active = nxt[1]
+            active, live = nxt[1], nxt[2]
             nxt = next(changes)
-        bg[c] = bg_act if active else bg_pre
+        bg[c] = (bg_act if active else bg_pre) + live * bg_salp
     return dyn, ref, bg
 
 
@@ -138,17 +142,19 @@ def brute_peak(series, cycles, width, tck_ns):
     return best / (width * tck_ns) * 1000.0
 
 
-def check_peaks(record, issued):
+def check_peaks(record, issued, k=1):
     cycles = record["cycles"]
-    dyn, ref, bg = reference_per_cycle(record, issued, cycles)
-    total = [a + b + c for a, b, c in zip(dyn, ref, bg)]
     tck = record["tck_ps"] / 1000.0
-    for name, window in record["peak_power_mw"].items():
-        assert window["full_window"]
-        w = window["window_ck"]
-        assert window["dynamic"] == pytest.approx(brute_peak(dyn, cycles, w, tck), rel=1e-9)
-        assert window["total"] == pytest.approx(brute_peak(total, cycles, w, tck), rel=1e-9)
-        assert window["dynamic_upper"] == window["dynamic"]  # k = 1
+    for upper, suffix in ((False, ""), (True, "_upper")):
+        dyn, ref, bg = reference_per_cycle(record, issued, cycles, k, upper)
+        total = [a + b + c for a, b, c in zip(dyn, ref, bg)]
+        for name, window in record["peak_power_mw"].items():
+            assert window["full_window"]
+            w = window["window_ck"]
+            assert window["dynamic" + suffix] == pytest.approx(brute_peak(dyn, cycles, w, tck), rel=1e-9)
+            assert window["total" + suffix] == pytest.approx(brute_peak(total, cycles, w, tck), rel=1e-9)
+            if k == 1:
+                assert window["dynamic_upper"] == window["dynamic"]
 
 
 # ---------------------------------------------------------------- tests
@@ -416,3 +422,144 @@ def test_gemm_window_trace_sums(gemm_runs):
     # Spread energy of the last events may extend past the final cycle.
     assert sum(float(r["dynamic_nj"]) for r in rows) == pytest.approx(totals["dynamic"], rel=1e-4)
     assert sum(float(r["dynamic_nj"]) for r in rows) <= totals["dynamic"] * (1 + 1e-12)
+
+
+# ---------------------------------------------------------------- k scaling (E §4)
+
+CTX = "0 0 0 0"  # Channel Rank BankGroup Bank
+
+
+def v3_run(tmp_path, body, name="run", set_max=1, energy=True, **plugin):
+    """Run a PUD_TRACE 3 body; return (record or None, issued command rows)."""
+    path = tmp_path / f"{name}.trace"
+    path.write_text("PUD_TRACE 3\nPROFILE " + placement_profile()["name"] +
+                    "\nBANK_LEVELS Channel Rank BankGroup Bank\nBANK_SIZES 1 1 4 4\n" + body)
+    config = controller()
+    config["pud_placement_profile"] = "MIMDRAM_DDR4_8Gb_x8_v1"
+    config["pud_subarray_set_max"] = set_max
+    recorder = tmp_path / f"{name}.csv"
+    config["controller_plugins"] = [dict(impl="CmdTraceRecorder", path=str(recorder))]
+    if energy:
+        config["controller_plugins"].append(dict(impl="PuDEnergy", path=str(tmp_path / f"{name}.json"), **plugin))
+    sim = ramulator.Simulation(dict(impl="PuDTrace", clock_ratio=1, path=str(path)),
+                               dict(impl="GenericDRAM", clock_ratio=1,
+                                    channel_mapper=dict(impl="CacheLineInterleave"), controllers=[config]))
+    sim.run()
+    sim.finalize()
+    with open(str(recorder) + ".ch0") as stream:
+        commands = list(csv.DictReader(stream))
+    return (read_record(tmp_path / f"{name}.json") if energy else None), commands
+
+
+def set_cycles(cmds, k_of):
+    """Sum of (k-1) * (terminal PREpb clock - first occurrence clock) over the
+    PuD requests of ``cmds`` (no preparatory PRE); ``k_of(i, bank)`` gives the
+    k of the i-th request of a Bank."""
+    total, start, index = 0, {}, {}
+    for row in cmds:
+        bank, clk = (row["BankGroup"], row["Bank"]), int(row["clock"])
+        start.setdefault(bank, clk)
+        if row["command"] == "PREpb":
+            i = index.get(bank, 0)
+            total += (k_of(i, bank) - 1) * (clk - start.pop(bank))
+            index[bank] = i + 1
+    return total
+
+
+# Rows 4096.. lie in subarray 4 (1024 rows per subarray), aligned for k <= 4.
+K_REQUESTS = {"MAJ3": "MAJ3 {ctx} 0 127 {k} 4096 4097 4098",
+              "NOT": "NOT {ctx} 0 127 {k} 4096",
+              "RowCopy": "RowCopy {ctx} 0 127 {k} 4096 4097 4098"}
+
+
+@pytest.mark.parametrize("op", K_REQUESTS)
+def test_k4_request_scales_primary_and_upper(tmp_path, op):
+    line = K_REQUESTS[op]
+    body = "PHASE 0 pud\nCHAIN 0\n{}\n"
+    one, cmds1 = v3_run(tmp_path, body.format(line.format(ctx=CTX, k=1)), "k1", peak_windows_ck=[3, 26, 55])
+    four, cmds4 = v3_run(tmp_path, body.format(line.format(ctx=CTX, k=4)), "k4", set_max=4,
+                         peak_windows_ck=[3, 26, 55])
+    assert four["subarray_count_source"] == "request_operands"
+    assert [r["clock"] for r in cmds1] == [r["clock"] for r in cmds4]  # no edge penalty by default
+    assert four["cycles"] == one["cycles"]
+    primary = 0.496 + 0.504 * 4
+    assert sum(one["energy_nj"][c] for c in PUD) > 0
+    for c in PUD:
+        assert four["energy_nj"][c] == pytest.approx(primary * one["energy_nj"][c], rel=1e-12), c
+        assert four["energy_upper_nj"][c] == pytest.approx(4 * one["energy_nj"][c], rel=1e-12), c
+    assert four["totals_nj"]["dynamic"] == pytest.approx(primary * one["totals_nj"]["dynamic"], rel=1e-12)
+    assert four["totals_nj"]["dynamic_upper"] == pytest.approx(4 * one["totals_nj"]["dynamic"], rel=1e-12)
+    # Every PuD-phase role is counted under k = 4.
+    assert all(list(v) == ["4"] for v in four["command_counts"].values())
+    assert {r: v["4"] for r, v in four["command_counts"].items()} == \
+        {r: v["1"] for r, v in one["command_counts"].items()}
+    # SALP term: (k-1) extra open subarrays from the first occurrence to the terminal PRE.
+    first, last = int(cmds4[0]["clock"]), int(cmds4[-1]["clock"])
+    assert four["residency_cycles"]["salp_extra_subarray_cycles"] == 3 * (last - first)
+    assert one["residency_cycles"]["salp_extra_subarray_cycles"] == 0
+    tck = four["tck_ps"] / 1000.0
+    assert four["energy_nj"]["background_salp_extra"] == pytest.approx(
+        CHIPS * d(four, "P_SALP_EXTRA") * tck / 1000 * 3 * (last - first), rel=1e-12)
+    for c in ("background_active", "background_precharged"):
+        assert four["energy_nj"][c] == one["energy_nj"][c]
+    assert four["totals_nj"]["background"] == pytest.approx(
+        one["totals_nj"]["background"] + four["energy_nj"]["background_salp_extra"], rel=1e-12)
+    issued = [(int(r["clock"]), r["command"], 0, True) for r in cmds4]
+    check_peaks(four, issued, k=4)
+    check_peaks(one, issued, k=1)
+    assert oracle.check(four) == [] and oracle.check(one) == []
+
+
+def test_salp_term_over_overlapping_set_contexts(tmp_path):
+    # Two k = 4 contexts in different Banks overlap; a k = 2 NOT follows in Bank 0.
+    body = ("PHASE 0 pud\nCHAIN 0\nMAJ3 0 0 0 0 0 127 4 4096 4097 4098\nNOT 0 0 0 0 0 127 2 8192\n"
+            "CHAIN 1\nMAJ3 0 0 1 0 0 127 4 4096 4097 4098\n")
+    record, cmds = v3_run(tmp_path, body, "overlap", set_max=4)
+    expected = set_cycles(cmds, lambda i, bank: 2 if i == 1 else 4)
+    assert record["residency_cycles"]["salp_extra_subarray_cycles"] == expected
+    starts = [int(r["clock"]) for r in cmds if r["command"] == "ACT_PUD_OC"]
+    pres = [int(r["clock"]) for r in cmds if r["command"] == "PREpb"]
+    assert sorted(starts)[1] < min(pres)  # the two MAJ3 contexts are open at the same time
+    counts = record["command_counts"]
+    assert counts["PREpb_PUD"] == {"2": 1, "4": 2} and counts["N"] == {"2": 1}
+    assert oracle.check(record) == []
+
+
+def test_set_request_plugin_is_observation_only(tmp_path):
+    body = ("PHASE 0 pud\n" + "".join(f"CHAIN {b}\nMAJ3 0 0 {b} 0 0 127 4 4096 4097 4098\n"
+                                      f"NOT 0 0 {b} 0 0 127 4 8192\n" for b in range(4)))
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    _, without = v3_run(tmp_path / "a", body, set_max=4, energy=False)
+    record, with_plugin = v3_run(tmp_path / "b", body, set_max=4)
+    assert without == with_plugin
+    assert oracle.check(record) == []
+
+
+def test_v3_host_traffic_read_write_and_io_energy(tmp_path):
+    # WR then RD bursts to one row, then a k = 4 NOT in the same Bank: the NOT
+    # needs a preparatory PRE of the open row (conventional, counted at k = 1).
+    body = f"PHASE 0 x\nCHAIN 0\nWR {CTX} 10 0 16\nRD {CTX} 10 0 24\nNOT {CTX} 0 127 4 4096\n"
+    record, cmds = v3_run(tmp_path, body, "host", set_max=4)
+    names = [r["command"] for r in cmds]
+    assert names.count("WR") == 16 and names.count("RD") == 24 and names.count("ACT") == 1
+    e, counts = record["energy_nj"], record["command_counts"]
+    assert counts["WR"] == {"1": 16} and counts["RD"] == {"1": 24} and counts["ACT"] == {"1": 1}
+    assert counts["PREpb"] == {"1": 1} and counts["PREpb_PUD"] == {"4": 1}
+    assert e["wr"] == pytest.approx(16 * CHIPS * d(record, "E_WR"), rel=1e-12)
+    assert e["rd"] == pytest.approx(24 * CHIPS * d(record, "E_RD"), rel=1e-12)
+    assert e["io"] == pytest.approx(40 * d(record, "E_IO"), rel=1e-12)
+    assert d(record, "E_IO") == pytest.approx(11.3 * 512 / 1000, rel=1e-12)
+    assert e["conventional_act"] == pytest.approx(CHIPS * d(record, "E_ACT"), rel=1e-12)
+    assert e["conventional_pre"] == pytest.approx(CHIPS * d(record, "E_PRE"), rel=1e-12)
+    for c in ("conventional_act", "conventional_pre", "rd", "wr", "io"):
+        assert record["energy_upper_nj"][c] == e[c]  # conventional energy is not k-scaled
+    assert e["pud_pre"] == pytest.approx((0.496 + 0.504 * 4) * CHIPS * d(record, "E_PRE"), rel=1e-12)
+    totals = record["totals_nj"]
+    assert totals["io"] == e["io"]
+    assert totals["dynamic_comparable"] == pytest.approx(totals["dynamic"] - e["io"], rel=1e-12)
+    # The preparatory PRE is a prerequisite, not occurrence 0: the SALP term
+    # runs from the first PuD occurrence to the terminal PRE.
+    first = next(int(r["clock"]) for r in cmds if r["command"].startswith("ACT_PUD"))
+    assert record["residency_cycles"]["salp_extra_subarray_cycles"] == 3 * (int(cmds[-1]["clock"]) - first)
+    assert oracle.check(record) == []
