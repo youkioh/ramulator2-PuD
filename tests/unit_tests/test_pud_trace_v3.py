@@ -305,3 +305,79 @@ def test_refresh_with_phases_never_interrupts_live_pud(tmp_path):
     for clock in refreshes:
         assert not any(start <= clock < end for start, end in intervals)
     assert controller["cycles"] == front["phase_end_cycles"][-1]
+
+
+# ---- synchronous completion inside burst records ---------------------------
+
+def _counts(controller):
+    return controller["num_write_reqs_coalesced"], controller["num_read_reqs_forwarded"]
+
+
+def test_coalesced_writes_complete_a_whole_burst_record_inside_send(tmp_path):
+    # Chain 1 buffers bursts 1-3 while chain 0 waits on burst 0; chain 0's
+    # second record then coalesces into them, completing synchronously in
+    # send(), and the chain advances before those bursts even issue.
+    body = (f"PHASE 0 a\nCHAIN 0\nWR {CTX} 10 0 1\nWR {CTX} 10 1 3\nRD {bank(1)} 3000 0 1\n"
+            f"CHAIN 1\nWR {CTX} 10 1 3\n")
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    front, controller, commands = run(tmp_path / "a", body)
+    assert _counts(controller) == (3, 0)
+    writes = [(int(r["clock"]), int(r["Column"])) for r in commands if r["command"] == "WR"]
+    assert sorted(c for _, c in writes) == [0, 1, 2, 3]
+    act = next(int(r["clock"]) for r in commands if r["command"] == "ACT" and r["Row"] == "3000")
+    assert act < min(clk for clk, column in writes if column > 0)
+    assert front["host_writes_completed"] == 7 and front["host_reads_completed"] == 1
+    # Delayed completion: burst 0 completes WL + BL after issue, so chain 0's
+    # second record arrives after the buffered bursts issued and is not coalesced.
+    front, controller, commands = run(tmp_path / "b", body, write_completion_delay=True)
+    assert _counts(controller) == (0, 0)
+    writes = [int(r["clock"]) for r in commands if r["command"] == "WR"]
+    assert len(writes) == 7 and front["host_writes_completed"] == 7
+    act = next(int(r["clock"]) for r in commands if r["command"] == "ACT" and r["Row"] == "3000")
+    assert act >= max(writes) + timing("nCWL") + timing("nBL")
+
+
+@pytest.mark.parametrize("delayed", [False, True])
+def test_forwarded_reads_complete_a_burst_record(delayed, tmp_path):
+    body = (f"PHASE 0 a\nCHAIN 0\nWR {CTX} 10 0 1\nRD {CTX} 10 1 3\nRD {bank(1)} 3000 0 1\n"
+            f"CHAIN 1\nWR {CTX} 10 1 3\n")
+    front, controller, commands = run(tmp_path, body, write_completion_delay=delayed)
+    coalesced, forwarded = _counts(controller)
+    reads = [r for r in commands if r["command"] == "RD" and r["Row"] == "10"]
+    assert coalesced == 0 and forwarded + len(reads) == 3
+    assert front["host_writes_completed"] == 4 and front["host_reads_completed"] == 4
+    act = next(int(r["clock"]) for r in commands if r["command"] == "ACT" and r["Row"] == "3000")
+    writes = [int(r["clock"]) for r in commands if r["command"] == "WR" and r["Column"] != "0"]
+    if not delayed:
+        # All three bursts forward from the write buffer before those writes issue.
+        assert forwarded == 3 and act < min(writes)
+    else:
+        assert act > max(int(r["clock"]) for r in reads)
+
+
+# ---- ordinary traffic against a live set request in one Bank ---------------
+
+@pytest.mark.parametrize("pud_first", [True, False])
+def test_ordinary_traffic_never_enters_a_live_set_request(pud_first, tmp_path):
+    pud = f"CHAIN 0\nNOT {CTX} 0 127 2 20\n"
+    # Row 1030 lies in subarray 1, inside the set {0, 1}; row 3000 outside it.
+    host = f"CHAIN 1\nRD {CTX} 1030 0 4\nCHAIN 2\nWR {CTX} 3000 0 4\n"
+    body = "PHASE 0 a\n" + (pud + host if pud_first else host + pud)
+    front, controller, commands = run(tmp_path, body, pud_subarray_set_max=2, write_completion_delay=True)
+    assert front["physical_requests_completed"] == 1
+    assert front["host_reads_completed"] == front["host_writes_completed"] == 4
+    live = False
+    for row in commands:
+        if row["type"] in PUD_TYPES and row["command"].startswith("ACT_PUD"):
+            live = True
+        elif row["type"] in PUD_TYPES and row["command"] == "PREpb" and live:
+            live = False
+        else:
+            assert not (live and row["command"] in ("RD", "WR", "ACT")), row
+    assert not live
+    pud_clocks = [int(r["clock"]) for r in commands if r["type"] in PUD_TYPES]
+    first_act = min(int(r["clock"]) for r in commands if r["command"].startswith("ACT_PUD"))
+    access = [int(r["clock"]) for r in commands if r["command"] in ("RD", "WR")]
+    assert len(access) == 8
+    assert all(c < first_act or c > max(pud_clocks) for c in access)
