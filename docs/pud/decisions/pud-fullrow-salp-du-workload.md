@@ -322,12 +322,21 @@ Open issues
 - PAGE's activation-buffer input broadcast (a second circuit change) is not
   modeled; if adopted later it changes the transfer sets.
 - Burst-major enumeration is a modeled placement, not vendor wiring.
-- FP8 numerical fidelity of Context is not established. Softmax outputs
-  below the E4M3 minimum normal encode as 0; MUL then produces exponent-0
-  results with nonzero fraction, and the Accepted FP8 ADD is outside its
-  comparison domain for such inputs (e.g. E4M3 `ADD(0x84, 0x03) = 0xE8`,
-  -64). Functional replay is bit-exact to the existing scalar transcription;
-  only accuracy against real arithmetic is open.
+- No FP8 numerical accuracy is claimed for Score or Context. The existing
+  FP8 ADD/MUL (`tools/pud_operation_generator/fp8.py`) has a documented
+  restricted domain: normal inputs, and a normal output or exact
+  cancellation. It has no zero or subnormal path (exponent field 0 is read
+  as a normal at exponent 0), underflow and overflow wrap, and it truncates
+  instead of rounding. Bit-serial and scalar reference agree exhaustively
+  (256x256, 0 diffs), but attention data lie mostly outside the domain: in an
+  E4M3 `L = 2048` attention-like run, 99% of softmax values encode to 0 and
+  65% of reduction ADDs are out of domain (e.g. `ADD(0x84, 0x03) = 0xE8`,
+  -64). Timing and energy are unaffected because traces are
+  data-independent. The quoted costs (E4M3 ADD = 22 temporary rows / 1,331
+  primitives) are for this simplified adder; a corrected adder costs more. A
+  corrected, opt-in FP8 variant with a per-feature cost table is being built
+  separately: `2026-11-20-fp8-corrected-arithmetic-cost.md` (investigation,
+  to arrive on another branch).
 - Row budget vs O10 p.20: the deck's `d(u+1) <= 58` (512 rows, one PS slot)
   differs from §7 (1,024 rows, `u` PS slots, Score and Context together). The
   deck's data-movement tables (p.21, p.23) are reproduced exactly as bytes;
