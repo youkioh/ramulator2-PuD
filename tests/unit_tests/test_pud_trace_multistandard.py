@@ -127,7 +127,7 @@ def test_all_controllers_attempt_in_one_tick(target,tmp_path):
 @pytest.mark.parametrize("mutation",["version","profile","levels","reorder","sizes","zero","extra","legacy"])
 def test_malformed_header(target,mutation,tmp_path):
     lines = header(target).splitlines()
-    if mutation == "version": lines[0] = "PUD_TRACE 3"
+    if mutation == "version": lines[0] = "PUD_TRACE 4"
     if mutation == "profile": lines[1] += " alias"
     if mutation == "levels": lines[2] += " Column"
     if mutation == "reorder": lines[2] = "BANK_LEVELS " + " ".join(reversed(lines[2].split()[1:]))
