@@ -381,3 +381,24 @@ def test_ordinary_traffic_never_enters_a_live_set_request(pud_first, tmp_path):
     access = [int(r["clock"]) for r in commands if r["command"] in ("RD", "WR")]
     assert len(access) == 8
     assert all(c < first_act or c > max(pud_clocks) for c in access)
+
+
+# ---- fair burst admission (Phase 5) -----------------------------------------
+def test_rejected_bursts_keep_their_turn_two_bank_stream(tmp_path):
+    """Two Bank chains (different Bank groups) streaming whole rows alternate.
+
+    With backpressure from a full read queue, a rejected burst keeps its
+    chain's turn; re-appending it phase-locked the retry rotation to the
+    4-CK service period, so one chain won every freed slot and the other
+    starved (same-Bank-group RDs back to back at nCCDL, ~5.2 CK/burst).
+    """
+    rows = 8
+    body = "PHASE 0 s\n"
+    for b in (0, 1):
+        body += f"CHAIN {b}\n" + "".join(f"RD {bank(0, bg=b)} {100 + r} 0 128\n" for r in range(rows))
+    front, controller, commands = run(tmp_path, body)
+    reads = [c for c in commands if c["command"] == "RD"]
+    assert len(reads) == 2 * rows * 128 == front["host_reads_completed"]
+    same_bg = sum(a["BankGroup"] == b["BankGroup"] for a, b in zip(reads, reads[1:]))
+    assert same_bg <= 4 * rows  # only around row switches
+    assert controller["cycles"] <= len(reads) * timing("nBL") * 1.06

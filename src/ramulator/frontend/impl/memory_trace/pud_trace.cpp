@@ -393,9 +393,13 @@ class PuDTrace : public IFrontEnd, public Implementation {
       s_peak_inflight = std::max(s_peak_inflight, m_inflight);
       if (record.sent < record.bursts.size()) m_ready.push_back(index);
     } else {
+      // A rejected burst keeps its chain's turn (front of the ready order), so
+      // chains alternate per accepted burst. Re-appending it would phase-lock
+      // the retry rotation to the controller's service period and starve
+      // peers (e.g. two Banks: one chain wins every freed queue slot).
       --record.sent;
       --m_inflight;
-      m_ready.push_back(index);
+      m_ready.push_front(index);
     }
   }
 
