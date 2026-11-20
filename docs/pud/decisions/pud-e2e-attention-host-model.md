@@ -212,6 +212,31 @@ host_qkv(HOST) -> transpose -> wr_kv_append
   NoRefresh) stays authority for the MIMDRAM workloads; this decision governs
   the d/u e2e path only.
 
+**10. Implementation notes / refinements** ([P], Phase 1, 2026-11-20)
+
+- Cycles: phase start/end statistics are memory cycles. Phase 0 starts at 0;
+  the end of phase `p` is the cycle at which its last request completed (or
+  `start + HOST`, if later), and phase `p+1` starts at that same cycle number:
+  its first requests are submitted on the frontend tick after the completing
+  callback and are accepted with `arrive = end(p)`, exactly as a v2 chain
+  successor. Phase durations therefore add, and the controller `cycles`
+  statistic equals the last phase end. Version 3 requires equal frontend and
+  memory clock ratios.
+- Admission: WR/RD bursts share the version-2 budget of one send attempt per
+  Channel per tick with PuD chains. After each accepted burst the chain
+  re-enters the back of the ready queue (round-robin with other chains).
+- Statistics: `physical_requests_submitted/completed` and
+  `physical_command_occurrences_completed` count PuD requests only;
+  `host_reads_completed`/`host_writes_completed` count WR/RD bursts;
+  `physical_requests_peak_inflight` counts both.
+- Grammar details: `CHAIN` selection does not carry across `PHASE`; `PHASE`,
+  `HOST`, `WR`, `RD` are not version-1/2 keywords; blank lines are rejected as
+  in version 2; a trace with no `PHASE` finishes at cycle 0. Each burst address
+  is checked at parse time to map back to `(ctx, row, burst)`.
+- `write_completion_delay` (all controllers, `ControllerBase::retire_request`)
+  delays only retired WRITEs; a write coalesced into an already buffered write
+  still completes at send, as before.
+
 Rationale
 
 - Simulated transfers capture Bank-scope blocking, row-buffer behavior,

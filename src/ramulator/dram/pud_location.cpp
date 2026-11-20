@@ -65,6 +65,11 @@ ResolvedRegion LocationResolver::resolve(const LayoutRegion& origin) const {
   bound(origin.mats.first, logical_mats(), "first logical mat");
   bound(origin.mats.last, logical_mats(), "last logical mat");
   require(origin.mats.first <= origin.mats.last, "mat range must be non-empty and ordered");
+  // A lockstep set must stay inside the Bank; policy checks (power of two,
+  // alignment, request type, admission cap) belong to request validation.
+  require(origin.subarray_count >= 1 &&
+              origin.subarray_count <= p.rows_per_bank / p.rows_per_subarray - origin.subarray,
+          "subarray set exceeds the Bank");
   std::optional<BurstColumn> burst;
   if (origin.group) {
     bound(origin.group->value, groups(), "Group");
@@ -73,7 +78,8 @@ ResolvedRegion LocationResolver::resolve(const LayoutRegion& origin) const {
   ExternalRow row{origin.bank,
                   origin.subarray * p.rows_per_subarray + origin.local_row};
   return {m_association, origin, row, burst,
-          product({origin.mats.last - origin.mats.first + 1, origin.group ? p.hffs_per_mat : p.cells_per_mat_row})};
+          product({origin.subarray_count, origin.mats.last - origin.mats.first + 1,
+                   origin.group ? p.hffs_per_mat : p.cells_per_mat_row})};
 }
 
 CellID LocationResolver::cell_at(const ResolvedRegion& region, int64_t index) const {
@@ -87,10 +93,14 @@ CellID LocationResolver::cell_at(const ResolvedRegion& region, int64_t index) co
   const auto& p = profile();
   const auto& o = region.origin;
   int width = o.group ? p.hffs_per_mat : p.cells_per_mat_row;
+  // Same-offset cells of a lockstep set are enumerated subarray-major.
+  const int64_t per_subarray = checked.cell_count / o.subarray_count;
+  const int subarray = o.subarray + static_cast<int>(index / per_subarray);
+  index %= per_subarray;
   int mat = o.mats.first + index / width;
   int column = o.group ? p.group_position_to_column[o.group->value * p.hffs_per_mat + index % width] : index % width;
   CellID cell{o.bank,
-              o.subarray, o.local_row, mat / p.mats_per_chip, mat % p.mats_per_chip,
+              subarray, o.local_row, mat / p.mats_per_chip, mat % p.mats_per_chip,
               column};
   // The inverse and scalar authority establish this layout's physical backing.
   return resolve(inverse(cell)).cell;
@@ -108,6 +118,11 @@ ResolvedRegion LocationResolver::compute_footprint(ExternalRow row, MatRange mat
 }
 ResolvedRegion LocationResolver::compute_footprint(ExternalRow row, FullMatTag) const {
   return compute_footprint(row, MatRange{0, logical_mats() - 1});
+}
+ResolvedRegion LocationResolver::compute_footprint(ExternalRow row, MatRange mats, int subarray_count) const {
+  auto origin = layout(row, mats, std::nullopt);
+  origin.subarray_count = subarray_count;
+  return resolve(origin);
 }
 ResolvedRegion LocationResolver::group_footprint(ExternalRow row, MatRange mats, Group group) const {
   return resolve(layout(row, mats, group));

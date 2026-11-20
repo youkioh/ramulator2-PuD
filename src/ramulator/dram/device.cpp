@@ -143,7 +143,7 @@ bool DRAMDevice::check_pud_timing(const Request& req, const PuDOccurrence& occur
   return pud_resources_ready(occurrence.command, clk, false) &&
          (!is_movement_request_type(req.type_id) ||
           check_pud_occurrence_timing(req, clk, make_movement_timing_constraints(*m_spec))) &&
-         check_pud_local_timing(req, clk, *m_spec) &&
+         check_pud_local_timing(req, clk, *m_spec, m_pud_salp_local_edge_penalty) &&
          m_root->check_timing(occurrence.command, occurrence.location()->external, clk);
 }
 

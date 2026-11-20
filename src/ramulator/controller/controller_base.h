@@ -144,6 +144,16 @@ class ControllerBase : public IController, public Implementation {
   int m_write_buffer_size;
   int m_priority_buffer_size;
   int m_pud_buffer_size = 32;
+
+  // Lockstep k-subarray-set admission and timing seam
+  // (pud-fullrow-salp-du-workload §3, §5). Defaults keep k = 1 only.
+  int m_pud_subarray_set_max = 1;
+  bool m_pud_subarray_set_ideal = false;
+  int pud_subarray_set_cap() const;
+
+  // Opt-in delayed Write completion (pud-e2e-attention-host-model §4).
+  bool m_write_completion_delay = false;
+  Clk_t m_write_completion_latency = 0;
   float m_wr_low_watermark;
   float m_wr_high_watermark;
   bool m_is_write_mode = false;

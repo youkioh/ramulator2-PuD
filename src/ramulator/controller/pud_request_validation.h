@@ -19,7 +19,7 @@ PuDPlacementLevels get_pud_placement_levels(const DRAMSpec& spec);
 void validate_pud_placement(
     const Request& req, const DRAMSpec& spec, int controller_channel_id,
     const PuDPlacementLevels& levels, const PuD::LocationResolver* resolver = nullptr,
-    bool spec_validated_with_resolver = false);
+    bool spec_validated_with_resolver = false, int subarray_set_cap = 1);
 
 // On-demand ordinary consumer result; size annotates the requested byte region,
 // while ACT and RD/WR always describe their complete canonical footprints.

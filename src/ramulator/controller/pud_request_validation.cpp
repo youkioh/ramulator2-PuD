@@ -72,9 +72,43 @@ void validate_movement_placement(const Request& req) {
   }
 }
 
+// Lockstep k-subarray sets (pud-fullrow-salp-du-workload §2-§3). k = 1 is
+// the unchanged single-subarray invocation and needs no further checks.
+void validate_subarray_set(const Request& req, const PuD::LocationResolver& resolver,
+                           int subarray_set_cap) {
+  const auto& first = req.pud_locations->operands.front().location.origin;
+  const int k = first.subarray_count;
+  if (k == 1) return;
+  const auto& profile = resolver.association().profile;
+  const int subarrays = profile.rows_per_bank / profile.rows_per_subarray;
+  if (k < 1 || (k & (k - 1)) != 0) {
+    throw std::runtime_error(fmt::format("PuD subarray set size {} is not a power of two", k));
+  }
+  if (first.subarray % k != 0) {
+    throw std::runtime_error(fmt::format(
+        "PuD subarray set start {} is not aligned to its size {}", first.subarray, k));
+  }
+  if (first.subarray + k > subarrays) {
+    throw std::runtime_error(fmt::format(
+        "PuD subarray set [{}, {}) exceeds the {} subarrays of a Bank", first.subarray,
+        first.subarray + k, subarrays));
+  }
+  if (!is_inherited_pud_request_type(req.type_id)) {
+    throw std::runtime_error(fmt::format(
+        "PuD subarray sets are only defined for compute requests, not {}", request_type_name(req.type_id)));
+  }
+  if (first.mats != PuD::MatRange{0, resolver.logical_mats() - 1}) {
+    throw std::runtime_error("PuD subarray sets require the full logical mat range");
+  }
+  if (k > subarray_set_cap) {
+    throw std::runtime_error(fmt::format(
+        "PuD subarray set size {} exceeds the admission cap {}", k, subarray_set_cap));
+  }
+}
+
 void validate_resolved_placement(const Request& req, const DRAMSpec& spec, int channel,
                                  const PuD::LocationResolver* expected,
-                                 bool spec_validated_with_resolver = false) {
+                                 bool spec_validated_with_resolver, int subarray_set_cap) {
   validate_pud_operand_count(req);
   validate_pud_pairs(req, expected);
   validate_movement_metadata(req);
@@ -93,7 +127,8 @@ void validate_resolved_placement(const Request& req, const DRAMSpec& spec, int c
     if (origin.bank.at(0) != channel) {
       throw std::runtime_error("PuD operand does not target the controller channel");
     }
-    if (origin.bank != first.bank || origin.subarray != first.subarray) {
+    if (origin.bank != first.bank || origin.subarray != first.subarray ||
+        origin.subarray_count != first.subarray_count) {
       throw std::runtime_error("PuD operands must share Bank and subarray context");
     }
     if (is_movement_request_type(req.type_id) != origin.group.has_value()) {
@@ -110,6 +145,7 @@ void validate_resolved_placement(const Request& req, const DRAMSpec& spec, int c
       }
     }
   }
+  validate_subarray_set(req, resolver, subarray_set_cap);
   if (req.type_id == Request::Type::GBMOV) {
     const auto source = first.mats;
     const auto destination = operands[1].location.origin.mats;
@@ -133,13 +169,13 @@ PuDPlacementLevels get_pud_placement_levels(const DRAMSpec& spec) {
 void validate_pud_placement(
     const Request& req, const DRAMSpec& spec, int controller_channel_id,
     const PuDPlacementLevels& levels, const PuD::LocationResolver* resolver,
-    bool spec_validated_with_resolver) {
+    bool spec_validated_with_resolver, int subarray_set_cap) {
   if (is_inherited_pud_request_type(req.type_id) && !req.pud_locations) {
     throw std::runtime_error("PuD compute requires canonical resolved locations");
   }
   if (req.pud_locations || resolver) {
     validate_resolved_placement(req, spec, controller_channel_id, resolver,
-                                spec_validated_with_resolver);
+                                spec_validated_with_resolver, subarray_set_cap);
     return;
   }
   if (!spec.geometry.has_subarrays()) {

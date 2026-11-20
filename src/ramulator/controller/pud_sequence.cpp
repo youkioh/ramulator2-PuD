@@ -236,10 +236,12 @@ bool check_pud_occurrence_timing(
   return true;
 }
 
-bool check_pud_local_timing(const Request& req, Clk_t clk, const DRAMSpec& spec) {
+bool check_pud_local_timing(const Request& req, Clk_t clk, const DRAMSpec& spec, Clk_t set_edge_penalty) {
   if (!req.pud_locations || !is_pud_request_type(req.type_id)) {
     throw std::logic_error("Range timing requires a located PuD request");
   }
+  const Clk_t penalty =
+      req.pud_locations->operands.front().location.origin.subarray_count > 1 ? set_edge_penalty : 0;
   const auto next = describe_pud_occurrence(req, req.occurrence_index, spec);
   const auto& local_timing = pud_binding(spec).local_timing(spec);
   // Repeated commands use only this invocation's issue history. Keeping the
@@ -251,7 +253,7 @@ bool check_pud_local_timing(const Request& req, Clk_t clk, const DRAMSpec& spec)
       throw std::logic_error("Missing range timing predecessor");
     }
     for (const auto& edge : local_timing[previous.command]) {
-      if (edge.cmd == next.command && !edge.sibling && clk < issued + edge.val) {
+      if (edge.cmd == next.command && !edge.sibling && clk < issued + edge.val + penalty) {
         return false;
       }
     }
