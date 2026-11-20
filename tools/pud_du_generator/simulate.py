@@ -44,8 +44,12 @@ def workload_for(fmt, d_s, u_s, d_c=None, u_c=None, *, shape=None, L=None, G=Non
 
 def simulation_config(trace_path, layout, *, refresh=True, write_completion_delay=True,
                       energy_path=None, energy_trace_path=None, command_trace_path=None,
-                      energy_params=None):
-    """(frontend, memory system) config dicts of the d/u e2e simulation."""
+                      energy_params=None, controller_params=None):
+    """(frontend, memory system) config dicts of the d/u e2e simulation.
+
+    ``controller_params`` adds controller parameters (sensitivity runs only;
+    the e2e composer admits ``pud_salp_local_edge_penalty``).
+    """
     c = target_config("DDR4")
     controller = dict(
         impl="GenericDDR", dram=c["dram"].to_config(), pud_placement_profile=c["profile"],
@@ -56,6 +60,7 @@ def simulation_config(trace_path, layout, *, refresh=True, write_completion_dela
         controller["pud_subarray_set_ideal"] = True
     else:
         controller["pud_subarray_set_max"] = 16
+    controller.update(controller_params or {})
     plugins = []
     if command_trace_path is not None:
         plugins.append(dict(impl="CmdTraceRecorder", path=str(command_trace_path)))
@@ -124,7 +129,7 @@ def check_stats(manifest, stats):
 
 def run(workload, out, *, shape=None, c_sys=C_SYS_DEFAULT, host_cycles=None, refresh=True,
         energy=False, energy_trace=False, command_trace=False, energy_params=None,
-        generate_only=False):
+        generate_only=False, controller_params=None):
     """Write trace, manifest and config under ``out``; simulate; check; return the result.
 
     Files: ``trace.pud``, ``manifest.json``, ``config.json``, ``stats.json``,
@@ -146,7 +151,7 @@ def run(workload, out, *, shape=None, c_sys=C_SYS_DEFAULT, host_cycles=None, ref
         energy_path=out / "energy.json" if energy else None,
         energy_trace_path=out / "energy_trace.csv" if energy and energy_trace else None,
         command_trace_path=out / "commands.csv" if command_trace else None,
-        energy_params=energy_params)
+        energy_params=energy_params, controller_params=controller_params)
     (out / "config.json").write_text(json.dumps(dict(frontend=frontend, memory_system=memory), indent=2) + "\n")
     if generate_only:
         return dict(manifest=manifest, trace_generation_seconds=generation)

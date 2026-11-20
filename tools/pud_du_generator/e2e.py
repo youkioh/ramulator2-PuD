@@ -34,9 +34,11 @@ from .workload import DuWorkload
 
 RESULT_SCHEMA = "pud-e2e-result"
 RESULT_SCHEMA_VERSION = 1
-MODEL_VERSION = "phase4-1"   # bump when a change alters cached results
+MODEL_VERSION = "phase5-1"   # bump when a change alters cached results (phase5-1: fair v3 burst admission)
 TRACE_WINDOW_CK_DEFAULT = 256  # [P] energy window trace for per-phase attribution
 BASELINES = ("none", "analytical", "simulated")
+# Controller parameters a configuration may set (sensitivity only; W §5 seam).
+CONTROLLER_PARAMS = {"pud_salp_local_edge_penalty": 0}
 
 
 # ---- configuration -------------------------------------------------------------
@@ -55,8 +57,15 @@ def shape_dims(shape):
 
 def make_config(shape, fmt="fp8-e4m3", du=(4, 8), k=1, *, arith_variant="l0", optimized_add=True,
                 ideal_salp=False, transfer_granularity="ideal", refresh=True, L=None, G=None,
-                n_inst=None, host=None, energy=None, trace_window_ck=TRACE_WINDOW_CK_DEFAULT):
-    """Canonical e2e configuration (JSON-serializable; the cache key covers all of it)."""
+                n_inst=None, host=None, energy=None, trace_window_ck=TRACE_WINDOW_CK_DEFAULT,
+                transfer_order="instance", controller=None):
+    """Canonical e2e configuration (JSON-serializable; the cache key covers all of it).
+
+    ``transfer_order`` and ``controller`` (``CONTROLLER_PARAMS`` overrides)
+    are Phase-5 sensitivity options; they enter the configuration only when
+    they differ from their defaults, so default configurations and their
+    cache keys are unchanged.
+    """
     name, dims = shape_dims(shape)
     params = host_model.host_params(host)
     du = list(du) + [None] * (4 - len(du))
@@ -68,6 +77,18 @@ def make_config(shape, fmt="fp8-e4m3", du=(4, 8), k=1, *, arith_variant="l0", op
         raise ValueError("B*H_kv must be divisible by C_sys")
     sizes = dict(L=dims["L"] if L is None else L, G=dims["G"] if G is None else G,
                  n_inst=total // params["c_sys"] if n_inst is None else n_inst)
+    controller = {param: int(value) for param, value in (controller or {}).items()}
+    for param, value in controller.items():
+        if param not in CONTROLLER_PARAMS:
+            raise KeyError(f"unknown controller parameter {param!r}")
+        if value < 0:
+            raise ValueError(f"{param} must be nonnegative")
+    controller = {n: v for n, v in controller.items() if v != CONTROLLER_PARAMS[n]}
+    optional = {}
+    if transfer_order != "instance":
+        optional["transfer_order"] = transfer_order
+    if controller:
+        optional["controller"] = controller
     return dict(
         shape=name, shape_dims=dims, sizes=sizes,
         overrides={key: v for key, v in sizes.items()
@@ -76,7 +97,7 @@ def make_config(shape, fmt="fp8-e4m3", du=(4, 8), k=1, *, arith_variant="l0", op
         arith_variant=arith_variant,
         optimized_add=bool(optimized_add) if arith_variant != "l0" else False,
         transfer_granularity=transfer_granularity, refresh=bool(refresh),
-        host=params, energy=dict(energy or {}), trace_window_ck=int(trace_window_ck))
+        host=params, energy=dict(energy or {}), trace_window_ck=int(trace_window_ck), **optional)
 
 
 def _canonical(obj):
@@ -102,7 +123,8 @@ def build_workload(config):
         config["format"], L=s["L"], G=s["G"], n_inst=s["n_inst"], d_s=d_s, u_s=u_s, d_c=d_c, u_c=u_c,
         k=config["k"], ideal_salp=config["ideal_salp"],
         transfer_granularity=config["transfer_granularity"], arith_variant=config["arith_variant"],
-        optimized_add=config["optimized_add"] if config["arith_variant"] != "l0" else True))
+        optimized_add=config["optimized_add"] if config["arith_variant"] != "l0" else True,
+        transfer_order=config.get("transfer_order", "instance")))
 
 
 def _tck_ps():
@@ -375,7 +397,7 @@ def baseline(config, root, mode="simulated", force=False):
     if mode == "simulated":
         bconfig = {k: v for k, v in config.items()
                    if k not in ("format", "du", "k", "ideal_salp", "arith_variant", "optimized_add",
-                                "transfer_granularity")}
+                                "transfer_granularity", "transfer_order", "controller")}
         key = config_key(bconfig, extra="baseline")
         directory = Path(root) / f"baseline-{config['shape']}-{key}"
         cached = directory / "baseline.json"
@@ -439,7 +461,7 @@ def compose(config, root, *, baseline_mode="simulated", predictor=False, force=F
     shape_arg = dict(config["shape_dims"], name=config["shape"])
     sim = simulate_run(workload, out / "sim", shape=shape_arg, c_sys=params["c_sys"], host_cycles=injected,
                        refresh=config["refresh"], energy=True, energy_trace=True,
-                       energy_params=_energy_params(config))
+                       energy_params=_energy_params(config), controller_params=config.get("controller"))
     manifest = json.loads((out / "sim" / "manifest.json").read_text())
     stats, record, rows = _load_sim(out / "sim")
     if not keep_trace:
@@ -519,7 +541,10 @@ def flat_row(result):
     row = dict(key=result["key"], shape=c["shape"], format=c["format"], arith_variant=c["arith_variant"],
                optimized_add=c["optimized_add"], d_s=d_s, u_s=u_s, d_c=d_c, u_c=u_c, k=c["k"],
                variant=result["manifest"]["variant"], ideal_salp=c["ideal_salp"],
-               transfer_granularity=c["transfer_granularity"], refresh=c["refresh"],
+               transfer_granularity=c["transfer_granularity"],
+               transfer_order=c.get("transfer_order", "instance"),
+               salp_local_edge_penalty=c.get("controller", {}).get("pud_salp_local_edge_penalty", 0),
+               refresh=c["refresh"],
                L=c["sizes"]["L"], G=c["sizes"]["G"], n_inst=c["sizes"]["n_inst"], c_sys=c["host"]["c_sys"],
                row_set_count=result["manifest"]["row_set_count"],
                sequential_row_sets_per_bank=result["manifest"]["sequential_row_sets_per_bank"],

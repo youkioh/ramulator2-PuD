@@ -28,7 +28,7 @@ import sys
 
 from tools.pud_du_generator import e2e
 from tools.pud_du_generator.host_model import HOST_DEFAULTS
-from tools.pud_du_generator.layout import FORMATS, TRANSFER_GRANULARITIES, LayoutError
+from tools.pud_du_generator.layout import FORMATS, TRANSFER_GRANULARITIES, TRANSFER_ORDERS, LayoutError
 from tools.pud_du_generator.shapes import SHAPES
 
 DEFAULT_OUT = Path("build/pud-e2e")
@@ -68,6 +68,10 @@ def parser():
     p.add_argument("--baseline", choices=e2e.BASELINES, default="simulated")
     p.add_argument("--no-refresh", action="store_true", help="NoRefresh (validation V5 only)")
     p.add_argument("--transfer-granularity", choices=TRANSFER_GRANULARITIES, default="ideal")
+    p.add_argument("--transfer-order", choices=TRANSFER_ORDERS, default="instance",
+                   help="WR/RD record order per Bank chain (sensitivity; default instance)")
+    p.add_argument("--salp-penalty", type=int, default=0, metavar="CK",
+                   help="pud_salp_local_edge_penalty for k > 1 requests (sensitivity; default 0)")
     p.add_argument("--L", type=int, help="scaled-down context length")
     p.add_argument("--G", type=int, help="scaled-down queries per KV head")
     p.add_argument("--n-inst", type=int, help="scaled-down instances per channel")
@@ -95,7 +99,9 @@ def _configs(args):
                 optimized_add=not args.no_optimized_add, ideal_salp=args.ideal_salp,
                 transfer_granularity=args.transfer_granularity, refresh=not args.no_refresh,
                 L=args.L, G=args.G, n_inst=args.n_inst, host=dict(args.host_param),
-                energy=dict(args.energy_param), trace_window_ck=args.trace_window_ck)
+                energy=dict(args.energy_param), trace_window_ck=args.trace_window_ck,
+                transfer_order=args.transfer_order,
+                controller=dict(pud_salp_local_edge_penalty=args.salp_penalty))
             e2e.build_workload(config)
         except LayoutError as error:
             yield du, k, None, str(error)

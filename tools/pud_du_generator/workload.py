@@ -44,14 +44,19 @@ class Phase:
     def chains(self, layout):
         """flat Bank -> ordered chain content (one CHAIN per Bank per phase).
 
-        wr/rd: TransferRecords; pud: request tuples of the Bank's row-sets in
-        row-set order. Banks without content are omitted.
+        wr/rd: TransferRecords in group (instance) order, or sorted by
+        ``(bank_row, first_burst)`` when ``layout.transfer_order == "row"``;
+        pud: request tuples of the Bank's row-sets in row-set order. Banks
+        without content are omitted.
         """
         chains = {}
         if self.kind in ("wr", "rd"):
             for group in self.groups:
                 for record in group.records:
                     chains.setdefault(record.flat_bank, []).append(record)
+            if layout.transfer_order == "row":
+                for records in chains.values():
+                    records.sort(key=lambda r: (r.bank_row, r.first_burst))
         elif self.kind == "pud":
             for row_set in layout.row_sets:
                 chains.setdefault(row_set.flat_bank, []).extend(self.program.requests(layout, row_set))

@@ -262,3 +262,32 @@ def test_cli_generate_only_and_energy_plugin(tmp_path, capsys):
     result = json.loads((tmp_path / "sim" / "result.json").read_text())
     assert result["energy"] and (tmp_path / "sim" / result["energy"][0]).exists()
     assert result["phases"][0]["cycles"] == 40
+
+
+# ---- Phase-5 sensitivity options ---------------------------------------------------------
+def test_row_transfer_order_sorts_each_chain_and_keeps_totals(tmp_path):
+    """``transfer_order="row"`` only reorders a Bank chain's WR/RD records."""
+    kw = dict(L=64, G=1, n_inst=4, k=1)
+    base = workload_for("int8", 2, 2, **kw)
+    row = workload_for("int8", 2, 2, transfer_order="row", **kw)
+    for a, b in zip(base.phases, row.phases):
+        ca, cb = a.chains(base.layout), b.chains(row.layout)
+        if a.kind not in ("wr", "rd"):
+            assert ca == cb
+            continue
+        assert ca.keys() == cb.keys()
+        for bank in ca:
+            assert sorted(ca[bank], key=lambda r: (r.bank_row, r.first_burst)) == cb[bank]
+    assert any(a.chains(base.layout) != b.chains(row.layout) for a, b in zip(base.phases, row.phases))
+    assert row.summary()["transfer_order"] == "row" and base.summary()["transfer_order"] == "instance"
+    run(row, tmp_path, refresh=False)  # raises on any count mismatch
+
+
+def test_salp_penalty_reaches_the_controller_and_lengthens_k_sets(tmp_path):
+    w = workload_for("int8", 1, 1, L=1024, G=1, n_inst=1, k=2)
+    plain = run(w, tmp_path / "p0", refresh=False)
+    slow = run(w, tmp_path / "p4", refresh=False, controller_params=dict(pud_salp_local_edge_penalty=4))
+    ctrl = json.loads((tmp_path / "p4" / "config.json").read_text())["memory_system"]["controllers"][0]
+    assert ctrl["pud_salp_local_edge_penalty"] == 4
+    pud = lambda r: sum(p["cycles"] for p in r["phases"] if p["kind"] == "pud")
+    assert pud(slow) > pud(plain)

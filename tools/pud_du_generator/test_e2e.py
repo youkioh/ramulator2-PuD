@@ -252,3 +252,19 @@ def test_flat_row_is_scalar_only():
     assert row["latency.ns"] == 1.0 and row["latency.breakdown_ns.pud_score"] == 0.5
     assert "energy_nj.categories.rd" not in row and row["host.eta_mem"] == 0.85
     assert all(not isinstance(v, (dict, list)) for v in row.values())
+
+
+# ---- Phase-5 sensitivity options ---------------------------------------------------------
+def test_sensitivity_options_leave_default_configs_unchanged():
+    a = e2e.make_config("llama3.1-8b")
+    b = e2e.make_config("llama3.1-8b", transfer_order="instance",
+                        controller=dict(pud_salp_local_edge_penalty=0))
+    assert a == b and "transfer_order" not in a and "controller" not in a
+    c = e2e.make_config("llama3.1-8b", transfer_order="row", controller=dict(pud_salp_local_edge_penalty=3))
+    assert c["transfer_order"] == "row" and c["controller"] == {"pud_salp_local_edge_penalty": 3}
+    assert len({e2e.config_key(x) for x in (a, c, e2e.make_config("llama3.1-8b", transfer_order="row"))}) == 3
+    assert e2e.build_workload(c).layout.transfer_order == "row"
+    with pytest.raises(KeyError):
+        e2e.make_config("llama3.1-8b", controller=dict(nRCD=1))
+    with pytest.raises(ValueError):
+        e2e.make_config("llama3.1-8b", controller=dict(pud_salp_local_edge_penalty=-1))

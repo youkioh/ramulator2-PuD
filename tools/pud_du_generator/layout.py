@@ -18,6 +18,9 @@ FORMATS = {
     "fp8-e5m2": ("fp8-e5m2-add", "fp8-e5m2-mul"),
 }
 TRANSFER_GRANULARITIES = ("ideal", "row_burst")
+# Order of a WR/RD chain's records: "instance" (H §10 writer: group order, the
+# default) or "row" (sorted by Bank row and burst, so each row opens once).
+TRANSFER_ORDERS = ("instance", "row")
 # W §3: pud_subarray_set_max permits these; larger powers of two need the ideal flag.
 PAGE_K = (1, 2, 4, 8, 16)
 BURST_BYTES = 64
@@ -166,7 +169,7 @@ class DuLayout:
 
     def __init__(self, fmt, *, L, G, n_inst, d_s, u_s, d_c=None, u_c=None, k=1,
                  ideal_salp=False, transfer_granularity="ideal", arith_variant="l0",
-                 optimized_add=True):
+                 optimized_add=True, transfer_order="instance"):
         g = self.geometry = du_geometry()
         self.arith = arithmetic_requirements(fmt, arith_variant,
                                              bool(optimized_add) if arith_variant != "l0" else True)
@@ -202,6 +205,9 @@ class DuLayout:
         if transfer_granularity not in TRANSFER_GRANULARITIES:
             raise LayoutError("transfer_granularity must be 'ideal' or 'row_burst'")
         self.transfer_granularity = transfer_granularity
+        if transfer_order not in TRANSFER_ORDERS:
+            raise LayoutError("transfer_order must be 'instance' or 'row'")
+        self.transfer_order = transfer_order
 
         # W §7 row budget and fixed local-row order.
         bits = self.bits = self.arith["bits"]
@@ -370,6 +376,7 @@ class DuLayout:
             "d_s": self.d_s, "u_s": self.u_s, "d_c": self.d_c, "u_c": self.u_c,
             "k": self.k, "ideal_salp": self.ideal_salp, "variant": self.variant,
             "transfer_granularity": self.transfer_granularity,
+            "transfer_order": self.transfer_order,
             "placement_profile": g["name"], "row_budget": dict(self.row_budget),
             "columns_per_instance": self.columns_per_instance, "total_columns": self.total_columns,
             "min_subarrays": -(-self.total_columns // g["row_bits"]),
