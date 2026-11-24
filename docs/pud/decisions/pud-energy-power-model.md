@@ -9,7 +9,8 @@ sourced, and validated for the DDR4 attention evaluation?
 
 Decision
 
-Labels: **[U]** = core choice 2A selected by the user on 2026-11-20;
+Labels: **[U]** = core choice 2A selected by the user on 2026-11-20 (or on
+the date given with the label);
 **[P]** = delegated derived decision for batch review; **[A]** = default value
 that is a modeling assumption, configurable.
 
@@ -49,7 +50,10 @@ Rev. L, Table 152, die Rev. H, x8, DDR4-2400, **datasheet maximum limits**:
 | `ipp7` | 16 mA | `chips` | from placement profile (8) |
 
 Further parameters: `wordline_increment = 0.22` [A] (Ambit DDR3 rule);
-`n_energy_fraction = 0.504` [A] (`N` = subarray-core share, SALP §6.3 split);
+`n_energy_fraction = 0.88` [U, 2026-11-24; value remains an assumption,
+configurable] (`N` energy back-calculated from PRADA Figure 9, NAND − AND
+estimator in this model's COPY = 1.22E convention; tools report §9; replaces
+the earlier 0.504 SALP-split default, so e2e `MODEL_VERSION` is `phase5-2`);
 `oc_energy_fraction = 0.0` [A] (no source for offset cancellation);
 `salp_periphery_fraction = 0.496` [A] (SALP §6.3);
 `io_energy_pj_per_bit = 11.3` [A] (PipeDRAM artifact DDR4 `E_IO = 5.79 nJ`
@@ -91,7 +95,7 @@ this path) and by the `k` factor of §4:
 | `REFab` | `ref` | `E_REF` | `nRFC` |
 | `ACT_PUD`, `ACT_PUD_OC` | `pud_wordline` | `0.22*E` (+ `oc*E` for `_OC`) | `nPUD_ACT` / `nPUD_ACT_OC` |
 | `ACT_PUD_S`, `ACT_PUD_S_OC` | `pud_sense` | `E_ACT` (+ `oc*E` for `_OC`) | `nPUD_ACT_S` / `nPUD_ACT_S_OC` |
-| `N` | `pud_n` | `0.504*E` | `nPUD_N` |
+| `N` | `pud_n` | `0.88*E` | `nPUD_N` |
 | `PREpb` terminal of a PuD request | `pud_pre` | `E_PRE` | `nRP` |
 | `ACT_MOV`, `RD_MOV`, `WR_MOV` | `unmodelled` | 0, counted | — |
 
@@ -101,9 +105,9 @@ conventional. `PREab` charges `E_PRE` once per Bank it closes.
 
 Resulting primitive totals per chip (`k = 1`): RowCopy with `n` destinations
 `E*(1 + 0.22n)` (0.693 nJ for one), MAJ3 `1.44E` (0.818), MAJ5 `1.88E`
-(1.067), NOT `E + 0.504E` (0.854), NOT_COPY `1.724E`. This is the tools
-report §8.3 rule (one sense + precharge = `E`; each extra raised wordline
-`+0.22E`; `N` option (a)).
+(1.067), NOT `E + 0.88E = 1.88E` (1.067), NOT_COPY `2.10E` (1.192). This is
+the tools report §8.3 rule (one sense + precharge = `E`; each extra raised
+wordline `+0.22E`) with `N = 0.88E` from tools §9.
 
 **4. `k`-subarray scaling** (PAGE D6; tools §8.3)
 
@@ -290,12 +294,17 @@ Open issues
 - The +22% rule is DDR3-era and not re-derived for sub-20 nm DDR4;
   offset-cancellation energy has no source. PRADA's Figure 9 is roughly
   consistent with it (implied increment about 0.12–0.16, tools §9.2).
-- `N` energy has no direct source. PRADA's figures imply `N ≈ 0.89–0.94 E` in
-  this model's COPY = 1.22E convention (range 0.59–0.94 over fits; bitline
-  physics 0.43–1.0); tools §9. **Recommendation for batch review (not
-  decided):** `n_energy_fraction = 0.88`, sensitivity range 0.6–1.0. The
-  effect on the attention results is second-order (PuD dynamic +2.1%, DRAM
-  total +0.2–0.4%, peak unchanged).
+- `N` energy has no direct source. The 0.88 default (§2) is a
+  back-calculation from PRADA's undisclosed simulator accounting, not a
+  measurement: its figures imply `N ≈ 0.89–0.94 E` in this model's
+  COPY = 1.22E convention (0.59–0.94 over fits; bitline physics 0.43–1.0);
+  tools §9. Sensitivity range 0.6–1.0 (1.0 = conservative bound);
+  confidence low to moderate. The effect on the attention results is
+  second-order (0.504 → 0.88: PuD dynamic +1.8–2.1%, DRAM total
+  +0.24–0.40%, tFAW peak unchanged at the two measured points). The Phase-5
+  [results report](../references/investigations/2026-11-20-e2e-attention-energy-results.md)
+  still uses 0.504 (dated note there: over the whole sweep PuD dynamic
+  +1.6–3.2%, DRAM total +0.06–2.4%).
 - `k`-subarray energy for DDR4 is unmeasured; the SALP 49.6% split is DDR3,
   55 nm.
 - Datasheet maxima, not typical currents; VPP wordline-pump energy cannot be

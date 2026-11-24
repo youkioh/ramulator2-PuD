@@ -8,6 +8,26 @@ are the three Proposed decisions
 [energy](../../decisions/pud-energy-power-model.md) **E**,
 [e2e host model](../../decisions/pud-e2e-attention-host-model.md) **H**).
 
+> **Note (2026-11-24): produced with `n_energy_fraction = 0.504`.** Every
+> energy and power number in this report, its CSVs and figures was simulated
+> with the old `N` energy default (`N = 0.504E`, `MODEL_VERSION phase5-1`).
+> The default is now 0.88 ([E §2](../../decisions/pud-energy-power-model.md);
+> tools report §9); the results have **not** been regenerated, so no table mixes
+> the two settings. Size of the change, computed exactly from the cached
+> per-run energy records (`pud_n` is linear in the fraction; two points
+> cross-checked against full 0.88 simulations, tools §9.5): PuD dynamic energy
+> +1.6–3.2% (median +1.9%) over all 2,963 runs, DRAM total +0.06–2.4%
+> (median +0.4%), DRAM + host +0.01–0.75%; e.g. llama3.1-8b FP8 F1 `k = 1`
+> (1,4): PuD dynamic 1,026.2 → 1,048.1 uJ, DRAM total 9,253.5 → 9,275.4 uJ;
+> (4,8): 4,097.3 → 4,172.3 and 18,531.3 → 18,606.3 uJ. Latency, throughput,
+> bus and data-movement columns, conventional/I/O/background/refresh/host
+> energy, and the processor-only baselines are unaffected. FLOPS/J and
+> average power shift by the DRAM-total ratio. Peak power is unchanged at the
+> two re-simulated points (no `N` in the tFAW window) but is not guaranteed
+> unchanged elsewhere, especially for the 1 us window. A refresh needs a rerun
+> of `sweep --series all` and `report` (`MODEL_VERSION phase5-2` forces it);
+> `calibrate` is unaffected (no PuD commands in its energy streams).
+
 Evidence labels:
 
 - **Verified (run)**: produced by the committed scripts in
@@ -94,7 +114,7 @@ adder.
 | `host_accumulate_rate` | 1,024 adds/ns/socket | [A] | §8 |
 | `P_idle` / `P_active` per socket | 50 / 150 W | [A] | §8 |
 | Energy constants | Micron 8Gb x8 DDR4-2400 IDD maxima (E §2) | [A] | §8 |
-| `+0.22E` wordline, `N` = 0.504E, `k` factor `0.496+0.504k` (upper `k`) | E §3–4 | [A] | primary/upper reported |
+| `+0.22E` wordline, `N` = 0.504E (old default; now 0.88E, see note above), `k` factor `0.496+0.504k` (upper `k`) | E §3–4 | [A] | primary/upper reported |
 | I/O energy | 11.3 pJ/bit | [A] | §8 (5.5) |
 | SALP local-edge penalty | 0 CK | [A] | §8 (2, 5, 10) |
 | Transfer granularity / order | `ideal` / instance order | [P] | §8, §9 |

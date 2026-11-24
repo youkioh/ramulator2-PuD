@@ -787,6 +787,7 @@ Converting Route B to `n_energy_fraction`:
 - Both routes put `N` near one ACT+PRE's sensing-and-precharge share, not
   half of it. The default 0.504 lies below Route A's whole range except the
   `w = 0` fit (0.59), and at the low end of Route B.
+- (2026-11-24: adopted by the user as the plugin default; decision E §2.)
 - **Recommendation for batch review:** `n_energy_fraction = 0.88`
   (Route A's NAND − AND estimator in our convention, 0.50 nJ/chip), with
   sensitivity range **0.6–1.0**. Keep 1.0 (option (b)) as the conservative
