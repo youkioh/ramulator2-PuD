@@ -613,3 +613,205 @@ Two things change with the new scope:
   rows)`, not MatRange width.
 - §6 open decisions 4 (PuD energy source) and 7 (peak window) can be
   pre-filled with the §8.2–8.4 proposals for user approval.
+
+## 9. Addendum (2026-11-24): what PRADA itself implies for the energy of `N`
+
+Question: can the PRADA paper (Shin et al., ICCAD'24, `Papers/Shin et al. -
+2024 - A Processing-using-Memory Architecture ….pdf`) bound the energy of `N`,
+which the plugin charges `n_energy_fraction·E` (default 0.504, borrowed from
+the SALP split, §8.3)? Labels: **[S]** stated by the paper; **[M]** measured
+from its figures; **[A]** my assumption or inference.
+
+### 9.1 Method
+
+Figures 8 and 9 are vector graphics. Bar tops and waveform points were read
+from the PDF path coordinates (PyMuPDF), not from pixels. Figure 9's log-axis
+gridlines are evenly spaced (14.2–14.6 pt per decade), and the coordinates
+resolve to about 0.1% in value. Internal checks: the five COPY bars agree to
+0.02%; COPY throughput 2,607 GOPS matches `8192·16 bits / 50.32 ns` = 2,605
+within 0.1% [M]. Reading error is therefore negligible next to the
+methodology ambiguity below.
+
+### 9.2 Route A: Figure 9 (energy and throughput, one 16-bank 8Gb DDR4 chip)
+
+Extracted bit-wise bars [M]. Energy in nJ/KOps; latency = `131072 / GOPS`
+ns; power = energy × throughput:
+
+| Op | PRADA E | PRADA lat ns | PRADA P mW | PRADA-Cons E / lat / P | Ambit = SIMDRAM E / lat / P | ELP2IM E / lat / P |
+|---|---|---|---|---|---|---|
+| NOT | 0.1274 | 130.4 | 128.0 | same as PRADA | 0.0992 / 100.9 / 128.8 | same as Ambit |
+| COPY | 0.04923 | 50.3 | 128.3 | same | 0.04922 / 50.3 / 128.3 | same |
+| AND = OR | 0.2023 | 197.5 | 134.2 | 0.2023 / 207.4 / 127.8 | 0.2048 / 200.0 / 134.3 | 0.1785 / 164.4 / 142.3 |
+| NAND = NOR | 0.2380 | 234.4 | 133.1 | 0.2380 / 243.1 / 128.3 | 0.2566 / 252.2 / 133.4 | 0.2208 / 210.0 / 137.9 |
+| XOR = XNOR | 0.3734 | 322.0 | 152.0 | 0.5299 / 426.4 / 162.9 | Ambit 0.3642 / 342.2 / 139.5; SIMDRAM 0.3095 / 292.0 / 138.9 | 0.4284 / 325.9 / 172.3 |
+
+Ratios to COPY (PRADA): NOT 2.587, AND 4.109, NAND 4.835, XOR 7.585.
+Per 8 Kb chip-row: COPY 0.403 nJ, NOT 1.043 nJ [M].
+
+**Which NOT** [M, A]: the bar is the full NOT. Its latency (130.4 ns) is the
+paper's 131.64 ns (1% off), not 81.32 ns, which would be 1,612 GOPS.
+131.64 − 81.32 = 50.32 ns = COPY, so the full NOT reads as COPY + `A_S* N P`
+[A]. The energy ratio (2.587 COPY) agrees with this reading; the temporal
+version would be 1.59 COPY.
+
+**Methodology** [S: "in-house simulator", no energy model disclosed]. The
+hypotheses tested against every bit-wise bar:
+
+- *Constant power (energy ∝ latency)*: holds for every NOT and COPY bar
+  (128.0–128.8 mW) and for PRADA-Cons AND/NAND (127.8/128.3 mW). It fails
+  for Ambit/SIMDRAM/ELP2IM AND/NAND (133–142 mW), PRADA AND/NAND (133–134 mW)
+  and every XOR (139–172 mW). Rejected as the general rule.
+- *Per-command count model* (one sense+precharge `b`, an increment `w` per
+  extra raised wordline, `n` per `N`): consistent with the non-constant
+  powers. Operations with more multi-row activations draw more power. Ambit
+  NOT = 2.015 COPY (expected 2 AAP).
+- *Anomaly* [M]: PRADA and PRADA-Cons have identical AND/NAND/NOR/OR energy
+  bars to four digits but different latencies. PRADA-Cons uses 6RA, so it
+  needs more copies and wordlines than PRADA's TRA. Either extra wordlines
+  cost nothing in their model, or the bars were duplicated. I cannot tell
+  which, so I do not use PRADA-Cons for fitting.
+
+**Implied `N`** (PRADA bars; command sequences of Table 1: NAND = AND + `N`,
+both preceded by three copies; full NOT = COPY + `A_S* N P`) [M+A]:
+
+| Estimator | `N` / COPY | `N` / `b` with `w` = 0 | 0.124 | 0.16 | 0.22 (our rule) |
+|---|---|---|---|---|---|
+| NAND − AND (isolates `N`) | 0.725 | 0.73 | 0.82 | 0.84 | **0.885** |
+| (NOT − COPY) − `b` | 1.587 − `b` | 0.59 | 0.78 | 0.84 | **0.94** |
+| Constant power × 35 ns | 0.696 | 0.70 | 0.78 | 0.81 | 0.85 |
+
+- The two count-model estimators agree when `w ≈ 0.16`, giving `N ≈ 0.84 b`.
+- An AND-only fit (`AND = 3·COPY + TRA = 4b + 5w`) gives `w/b = 0.12`.
+- In our convention (COPY = 1.22 E, `b = E`), the paper implies
+  **`N ≈ 0.89–0.94 E`**.
+- Over all `w` and estimators the range is 0.59–0.94 E.
+- Absolute value in PRADA's own units [M]: `N` = 0.29 nJ per chip-row and
+  COPY = 0.40 nJ. Their constants are lower than ours (our COPY is
+  0.693 nJ), so only the ratio transfers. The match of their 0.29 nJ with our
+  default `0.504·0.568 = 0.286` nJ is a coincidence.
+
+**MAJ3/MAJ5 sanity check** [M+A]:
+
+- TRA implied by AND − 3·COPY is 1.11 COPY = 1.354 `b` at `w = 0.22`. Our
+  rule gives 1.44, so the bars sit 6% below it. They fit `w ≈ 0.12–0.16`
+  better.
+- XOR: one bit of Table 2 (3 copies with 2 destinations, TRA, NOT+copy, 5RA)
+  is about `6b + 12w + n` = 7.4–7.8 COPY over `w` = 0.12–0.22. The bar is
+  7.585 COPY, a match within the sequence uncertainty. PRADA's 10RA variant
+  (+5 wordlines, +5 destinations) would be at least about 8.5, so the bar fits the
+  5RA count better [A: their exact XOR sequence is not given].
+- So the 22% rule is roughly, not exactly, consistent with Figure 9. Our
+  MAJ3 = 1.44E and MAJ5 = 1.88E are not contradicted beyond about 10%.
+
+### 9.3 Route B: Figure 8 (SPICE NOT waveform) and §4.1 / Figure 5
+
+What is plotted [M]:
+
+- Voltages only: BL, BL-bar and WL against time (0–105 ns).
+- **The y axis has no values or units.** No current or supply waveform is
+  plotted.
+- Phases are annotated: ACT(`A_S*`) with OC, CS, Sensing & Restore
+  (≈8–40 ns), then NOT(`N`) with PRE(BL), CS(BL–BL-bar), PRE(BL-bar), and
+  Sensing & Restore (≈56–93 ns, 35 ns as stated [S]).
+- The trace shows original data 1 only.
+- WL stays high through `N`, with only a small coupling dip. `N` therefore
+  toggles no wordline or row decoder.
+
+Voltages [M, normalised assuming the plotted rails are GND = final BL-low
+level and VDD = restored BL-high level; A]:
+
+| Point | Waveform | Ideal (§4.1) |
+|---|---|---|
+| End of PRE(BL) | BL 0.56, BL-bar 0.06 | 0.5, 0 |
+| After CS | 0.35 / 0.34 | 5/18 = 0.28 |
+| After PRE(BL-bar) | BL 0.40, BL-bar 0.50 | 0.28, 0.5 |
+| Final | BL 0.00, BL-bar 0.985 | 0, 1 |
+
+- The CS level matches `(5·0.56 + 4·0.06)/9 = 0.34` [M+A]. This supports
+  `C_BL = 4C_C`, and shows that PRE(BL) does not fully settle the
+  cell-plus-BL in the time shown.
+- BL then drifts from 0.35 to 0.40, likely from the cell still discharging
+  through its access transistor [A].
+- The NOT sensing margin visible in the waveform is about 0.10 VDD, not the
+  paper's ideal 2/9 = 0.22 VDD [M+A; depends on the normalisation].
+
+Bitline supply energy, units `C_C·VDD²`; BL+cell = 5 C_C, BL-bar = 4 C_C.
+I checked the user's hand derivation independently:
+
+| Case | ACT+PRE | `N` (VDD/2-rail draw counted as VDD draw) | `N` (rail not counted) |
+|---|---|---|---|
+| data 1 (ideal) | 2.00 | 2.0 + 0.89 = **2.89** | 2.00 |
+| data 0 (ideal) | 2.00 | 1.39 + 2.5 = **3.89** | 1.39 |
+| average | 2.00 | 3.39 (1.69× ACT+PRE) | **1.69 (0.85×)** |
+| data 1 (waveform levels) | ≈2.0 | 1.95 + 0.63 = 2.58 (1.29×) | 1.95 (0.98×) |
+
+The user's numbers hold. One correction to their interpretation [A]: the
+VDD/2 rail is shared by all bitlines of the row.
+
+- In PRE(BL), data-1 bitlines dump 2.5 into the rail while data-0 bitlines
+  draw 2.5. In PRE(BL-bar) the roles reverse with 0.89.
+- For balanced data the net rail current therefore cancels within each
+  phase, and the realistic average is the "not counted" **0.85×** value.
+- The counted 1.44× (all-ones) and 1.94× (all-zeros, regulator sourcing
+  only) are data-skewed worst cases, not averages.
+
+What the waveform cannot give:
+
+- absolute `C_C`, `C_BL`, or VDD, so no absolute energy;
+- sense-amplifier internal and short-circuit energy;
+- the drivers of the new separate BL/BL-bar precharge and equalise control
+  lines and the SA-enable lines;
+- offset-cancellation energy;
+- VPP, though WL stays on, so `N` should add little;
+- the bitline share of `E`.
+
+Converting Route B to `n_energy_fraction`:
+
+- Route B yields `N ≈ 0.85× (balanced; 0.98× on the plotted data-1 trace)
+  × E_bitline + control-line energy`.
+- If the bitline share of `E` equals SALP's subarray-core share (0.504,
+  which also includes the wordline), then `n ≈ 0.43–0.5` plus control
+  energy.
+- If `E` were all bitline, then `n ≈ 0.85–1.0`.
+- Route B alone therefore brackets **`n ≈ 0.43–1.0`** (data-skewed worst
+  case up to about 1.9) and cannot narrow further without the bitline share
+  [A].
+
+### 9.4 Reconciliation and recommendation (not a decision)
+
+- Route A is the only paper-internal number: `N ≈ 0.89–0.94 E` in our
+  COPY = 1.22E convention, 0.59–0.94 over all fits. It reflects PRADA's
+  undisclosed simulator accounting, not a measurement.
+- Route B is physical but partial: it lies within 0.43–1.0 and is consistent
+  with Route A's range.
+- Both routes put `N` near one ACT+PRE's sensing-and-precharge share, not
+  half of it. The default 0.504 lies below Route A's whole range except the
+  `w = 0` fit (0.59), and at the low end of Route B.
+- **Recommendation for batch review:** `n_energy_fraction = 0.88`
+  (Route A's NAND − AND estimator in our convention, 0.50 nJ/chip), with
+  sensitivity range **0.6–1.0**. Keep 1.0 (option (b)) as the conservative
+  bound.
+- Confidence: low to moderate. The direction (0.504 is low relative to
+  PRADA's own accounting) is better supported than the exact value.
+
+### 9.5 Sensitivity (llama3.1-8b, FP8 E4M3, F1, `k = 1`, L0; one channel per step)
+
+Runs: `python -m experiments.pud_e2e_attention --shape llama3.1-8b --format
+fp8-e4m3 --du 1,4 4,8 --k 1 --energy-param n_energy_fraction=V` (scratch
+cache outside the repo). The 0.504 rows reproduce the results report.
+
+| (d,u) | `n` | PuD dynamic uJ | `N` share of PuD dyn | DRAM total uJ | peak tFAW total / dynamic mW (DIMM) |
+|---|---|---|---|---|---|
+| (1,4) | 0.504 | 1,026.2 | 2.9% | 9,253.5 | 4,769 / 4,228 |
+| (1,4) | 0.88 | 1,048.1 (+2.1%) | 4.9% | 9,275.4 (+0.24%) | 4,769 / 4,228 |
+| (1,4) | 1.0 | 1,055.0 (+2.8%) | 5.5% | 9,282.4 (+0.31%) | 4,769 / 4,228 |
+| (4,8) | 0.504 | 4,097.3 | 2.5% | 18,531.3 | 3,709 / 3,168 |
+| (4,8) | 0.88 | 4,172.3 (+1.8%) | 4.2% | 18,606.3 (+0.40%) | 3,709 / 3,168 |
+| (4,8) | 1.0 | 4,196.3 (+2.4%) | 4.8% | 18,630.3 (+0.53%) | 3,709 / 3,168 |
+
+- `N` is 12,800 of 595,968 PuD commands (2.15%) at (1,4), and 43,904 of
+  2,328,192 (1.89%) at (4,8). Latency is unchanged.
+- The tFAW peak is unchanged to the mW: the peak window holds no `N`.
+- **`n_energy_fraction` is a second-order parameter for the attention
+  results.** Moving it from 0.504 to 1.0 changes PuD dynamic energy by under
+  3% and DRAM total by under 0.6%.

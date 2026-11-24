@@ -280,11 +280,22 @@ Evidence
   §B.
 - PAGE power statements: [PAGE investigation](../references/investigations/2026-11-20-page-same-offset-salp.md)
   §1.6.
+- `N` energy bounded from PRADA's own Figure 9 (energy/throughput bars) and
+  Figure 8 (SPICE NOT waveform), with an `n_energy_fraction` sensitivity run:
+  [tools report](../references/investigations/2026-11-20-energy-tools-and-integration-options.md)
+  §9 (2026-11-24).
 
 Open issues
 
-- The +22% rule is DDR3-era and not re-derived for sub-20 nm DDR4; `N` and
-  offset-cancellation energy have no source.
+- The +22% rule is DDR3-era and not re-derived for sub-20 nm DDR4;
+  offset-cancellation energy has no source. PRADA's Figure 9 is roughly
+  consistent with it (implied increment about 0.12–0.16, tools §9.2).
+- `N` energy has no direct source. PRADA's figures imply `N ≈ 0.89–0.94 E` in
+  this model's COPY = 1.22E convention (range 0.59–0.94 over fits; bitline
+  physics 0.43–1.0); tools §9. **Recommendation for batch review (not
+  decided):** `n_energy_fraction = 0.88`, sensitivity range 0.6–1.0. The
+  effect on the attention results is second-order (PuD dynamic +2.1%, DRAM
+  total +0.2–0.4%, peak unchanged).
 - `k`-subarray energy for DDR4 is unmeasured; the SALP 49.6% split is DDR3,
   55 nm.
 - Datasheet maxima, not typical currents; VPP wordline-pump energy cannot be
