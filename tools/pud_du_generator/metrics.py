@@ -14,7 +14,7 @@ import csv
 
 from tools.pud_energy.analytical import host_traffic_dram_analytical
 
-from .host_model import host_energy_nj
+from .host_model import host_energy_nj, ns_by_kind
 
 PUD_DYNAMIC = ("pud_wordline", "pud_sense", "pud_n", "pud_pre")
 CONVENTIONAL = ("conventional_act", "conventional_pre", "rd", "wr")
@@ -132,7 +132,8 @@ def step_metrics(phases, stats, record, trace_rows, components, flops, host_byte
             breakdown["host_compute"] += n - acc
         else:
             breakdown[category] += n
-        if processor_only or p["kind"] in ("host", "wr", "rd"):
+        # The host is active in host, WR, RD and (non-ideal, H §10) transpose phases.
+        if processor_only or p["kind"] in ("host", "wr", "rd", "transpose"):
             active_cycles += n
         dyn, dyn_u = w["dynamic_nj"], w["dynamic_upper_nj"]
         phase_records.append(dict(
@@ -159,6 +160,7 @@ def step_metrics(phases, stats, record, trace_rows, components, flops, host_byte
                          write=breakdown["write_transfer"] * tck_ns,
                          host_other=breakdown["host_compute"] * tck_ns),
         host_components=[dict(c) for c in components],
+        host_ns_by_kind=ns_by_kind(components, tck_ps),
         host_active_ns=t_active)
 
     # ---- energy ---------------------------------------------------------

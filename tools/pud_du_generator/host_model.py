@@ -1,33 +1,102 @@
-"""Analytical memory-bound CPU host model of the e2e decode step (decision H §5, §8).
+"""Analytical CPU host model of the e2e decode step (decision H §5, §7, §8, §10).
 
 Every parameter lives in ``HOST_DEFAULTS`` with its unit, provenance label
 (``[U]`` user-fixed, ``[P]`` delegated derived decision, ``[A]`` modeling
-assumption) and source; ``host_params`` merges overrides and the e2e result
-exports the merged table. Times are per simulated channel slice.
+assumption, ``[M]`` measured on the stage-1 host-kernel benchmark,
+``experiments/host_kernels/``) and source; ``host_params`` merges overrides
+and the e2e result exports the merged table. Times are per simulated channel
+slice; a socket-rate term is ``count_slice * C_sys / rate`` (all slices run
+concurrently on the socket, H §1/§10).
 
-Host phases and components (H §5; refinement H §10 "host accumulation"):
+Host phases and components (H §5; refinements H §10):
 
-=================  ==========================  =====================================
-phase              component                   time
-=================  ==========================  =====================================
-``host_qkv``       ``qkv_weights``             ``(h*d_model*(G+2)*128*w + B*d_model*a) / (eta*BW)``
-``host_softmax``   ``score_accumulation``      ``score_adds * C_sys / host_accumulate_rate``
-                   ``softmax_elementwise``     ``n_inst*G*L * C_sys / host_elementwise_rate``
-``host_proj``      ``context_accumulation``    ``context_adds * C_sys / host_accumulate_rate``
+=================  ==========================  ==========================================
+phase              component                   time (``host_overlap = "sum"``)
+=================  ==========================  ==========================================
+``host_qkv``       ``dispatch``                ``host_dispatch_ns``
+                   ``qkv_weights``             ``(h*d_model*(G+2)*128*w + B*d_model*a) / (eta*BW)``
+                   ``qkv_compute_bound``       optional GEMV ISA-peak bound (``gemv_compute_bound``)
+``host_softmax``   ``dispatch``                ``host_dispatch_ns``
+                   ``score_accumulation``      ``score_adds * C_sys / rate_acc_score_<fmt>``
+                   ``softmax_elementwise``     ``n_inst*G*L * C_sys / rate_softmax_<fmt>``
+``host_proj``      ``dispatch``                ``host_dispatch_ns``
+                   ``context_accumulation``    ``context_adds * C_sys / rate_acc_context_<fmt>``
                    ``projection_weights``      ``h*G*128*d_model*w / (eta*BW)``
-=================  ==========================  =====================================
+                   ``projection_compute_bound`` optional GEMV ISA-peak bound
+``transpose_rd_*`` ``dispatch`` + ``transpose`` only with ``transposition = "cpu_v2h"``:
+                                               ``bytes * C_sys / rate_transpose_v2h``
+=================  ==========================  ==========================================
 
 ``h = H_kv / C_sys``. The weight terms use the shape's dimensions (``G =
-H_q/H_kv``); the accumulation and softmax counts use the simulated layout
-(scaled-down ``L``, ``G``, ``n_inst``). A rate of 0 disables its term. Each
-component is converted to cycles with ``ceil(t / tCK)`` separately, so the
-phase HOST cycles are exactly the sum of the component cycles.
+H_q/H_kv``); accumulation and softmax counts use the simulated layout. Every
+compute rate is multiplied by ``host_rate_scale``; a rate of 0 (or a scale of
+0) disables its term. Each component is converted to cycles with ``ceil(t /
+tCK)`` separately, so the phase HOST cycles are exactly the sum of the
+component cycles.
+
+``host_overlap = "max"`` (H §10): an accumulation (or processor-only dot
+product) term touches no simulated DRAM bytes beyond the read-back it
+consumes, so it may overlap the RD phases that deliver its operands; its
+charged time after them is ``max(0, C - tail - M) + tail``, i.e. the step
+contains ``max(C - tail, M) + tail`` (``M`` = simulated duration of those RD
+phases, ``tail`` = the compute of the last-arriving records, which cannot
+start before they arrive). Every other term (dispatch, softmax, weights, transposition) stays
+serial. The caller supplies ``M`` (``overlap``) and the tail fractions
+(``tails``); see ``e2e``.
 """
 import math
 
 from .shapes import C_SYS_DEFAULT
 
 D_HEAD = 128
+FORMAT_KEYS = {"fp8-e4m3": "e4m3", "fp8-e5m2": "e5m2", "int8": "int8"}
+BASELINE_G = (1, 4, 8)          # G of the measured processor-only kernels (gpt3 / 8b / 70b)
+DISPATCH_SPIN_NS = 2110.0       # [M] spinning-worker dispatch + barrier (option value)
+HOST_OVERLAPS = ("sum", "max")
+BASELINE_COMPUTES = ("measured", "naive", "none")
+TRANSPOSITIONS = ("ideal", "cpu_v2h")
+_KH = "experiments/host_kernels/data/summary.csv (stage 1, 2026-11-24; EPYC 9335, 32 pinned cores, 512-bit)"
+_FIT = "LS fit of t - dispatch = work/rate over every measured shape and (d,u), C_lo; " + _KH
+
+
+def _rate_entries():
+    """[M] calibrated rates (values = derive_params.derive() to 3 s.f.)."""
+    values = {
+        "rate_acc_score": {"e4m3": 779.0, "e5m2": 781.0, "int8": 2250.0},
+        "rate_acc_context": {"e4m3": 842.0, "e5m2": 835.0, "int8": 2880.0},
+        "rate_softmax": {"e4m3": 201.0, "e5m2": 199.0, "int8": 209.0},
+    }
+    units = {"rate_acc_score": "adds/ns/socket", "rate_acc_context": "adds/ns/socket",
+             "rate_softmax": "elements/ns/socket"}
+    what = {"rate_acc_score": "Score partial-sum decode + FP32 add (acc_score)",
+            "rate_acc_context": "Context partial-sum decode + FP32 add (acc_context)",
+            "rate_softmax": "scale, max, exp, sum, normalise, quantise to the run format (softmax)"}
+    out = {}
+    for term, by_fmt in values.items():
+        for fmt, value in by_fmt.items():
+            out[f"{term}_{fmt}"] = (value, units[term], "[M]", f"H §10 calibration: {what[term]}, {fmt}; {_FIT}")
+    base = {
+        "score": {"e4m3": (1250.0, 3600.0, 4950.0), "e5m2": (1220.0, 3520.0, 4930.0),
+                  "int8": (3970.0, 9120.0, 10200.0)},
+        "context": {"e4m3": (1180.0, 3360.0, 4630.0), "e5m2": (1140.0, 3270.0, 4550.0),
+                    "int8": (4550.0, 10400.0, 13700.0)},
+    }
+    kernel = {"int8": "AVX-512 VNNI vpdpbusd", "e4m3": "FP8->BF16 decode + vdpbf16ps",
+              "e5m2": "FP8->BF16 decode + vdpbf16ps"}
+    for term, by_fmt in base.items():
+        for fmt, by_g in by_fmt.items():
+            for G, value in zip(BASELINE_G, by_g):
+                out[f"rate_base_{term}_{fmt}_g{G}"] = (
+                    value, "MACs/ns/socket", "[M]",
+                    f"H §10 calibration: processor-only {term} dot products ({kernel[fmt]}), G = {G}; "
+                    f"work/(t - dispatch) at the measured shape of that G, C_lo; {_KH}")
+    for term, (i8, fp8) in (("score", (79.7, 82.5)), ("context", (52.5, 55.7))):
+        out[f"rate_naive_{term}_int8"] = (i8, "MACs/ns/socket", "[M]",
+                                          f"naive scalar {term} loop, INT8, llama3.1-8b only (applied to every G); {_KH}")
+        out[f"rate_naive_{term}_fp8"] = (fp8, "MACs/ns/socket", "[M]",
+                                         f"naive scalar {term} loop, E4M3 (applied to E5M2 too [A]), llama3.1-8b only; {_KH}")
+    return out
+
 
 # name: (default, unit, label, source/remark)
 HOST_DEFAULTS = {
@@ -36,21 +105,69 @@ HOST_DEFAULTS = {
     "eta_mem": (0.85, "1", "[A]", "H §5: AttAcc off-chip efficiency precedent"),
     "w_bytes": (1, "B/weight", "[A]", "H §5: one-byte weights"),
     "act_bytes": (1, "B/activation", "[A]", "H §5: one-byte layer input"),
-    "host_elementwise_rate": (0.0, "elements/ns/socket", "[P]",
-                              "H §5: optional scale+softmax compute term; 0 = disabled"),
-    "host_accumulate_rate": (1024.0, "adds/ns/socket", "[A]",
-                             "H §10 refinement: FP32 partial-sum accumulation incl. FP8 decode, "
-                             "32 cores x 2 GHz x one 16-lane add per cycle; 0 = disabled"),
+    "host_overlap": ("sum", "-", "[P]",
+                     "H §10 calibration: 'sum' = host compute after its data arrived (strict phases); 'max' = "
+                     "accumulation / processor-only dot products overlap their own RD phases: max(C-tail, M) + tail; "
+                     "applied identically to PuD and processor-only"),
+    "host_dispatch_ns": (15000.0, "ns/host phase", "[M]",
+                         "H §10 calibration: empty 32-thread phase (futex wake + barrier), sleeping workers; "
+                         f"spinning workers {DISPATCH_SPIN_NS:g} ns (option); 0 = disabled; " + _KH),
+    "host_rate_scale": (1.0, "1", "[P]",
+                        "multiplies every host compute rate (accumulation, softmax, baseline, GEMV bound, "
+                        "transposition); 0 = compute 0 (all rate terms disabled); sensitivity axis"),
+    **_rate_entries(),
+    "baseline_compute": ("measured", "-", "[P]",
+                         "H §7 processor-only Score/Context dot products: 'measured' (optimised kernels, "
+                         "rate_base_*), 'naive' (scalar loops, rate_naive_*), 'none' (memory-bound, no compute; "
+                         "the phase-5 default)"),
+    "gemv_compute_bound": ("off", "-", "[P]",
+                           "H §10 calibration: 'on' adds a compute bound to the QKV / projection weight GEMVs "
+                           "at rate_gemv_<fmt> (composed with the memory term by host_overlap); a bound, not a "
+                           "measurement"),
+    "rate_gemv_int8": (14600.0, "MACs/ns/socket", "[M]",
+                       "register-only vpdpbusd instruction peak (bound, not a GEMV measurement); " + _KH),
+    "rate_gemv_fp8": (7430.0, "MACs/ns/socket", "[M]",
+                      "register-only vdpbf16ps instruction peak, FP8 decode not charged (bound); " + _KH),
+    "transposition": ("ideal", "-", "[U]",
+                      "H §2: 'ideal' (0 time, 0 energy, [U]); 'cpu_v2h' [P] sensitivity: CPU software "
+                      "transposition of the read-back partial sums only (V->H measured; the H->V writes stay 0)"),
+    "rate_transpose_v2h": (518.0, "B/ns/socket", "[M]",
+                           "CPU bit-matrix transpose V->H (GFNI), LS fit over gpt3-6.7b and llama3.1-70b C_lo "
+                           "(8b not cache-resident); " + _KH),
     "p_idle_w": (50.0, "W/socket", "[A]", "H §8: generic server-socket idle power"),
     "p_active_w": (150.0, "W/socket", "[A]", "H §8: generic server-socket active power"),
-    "baseline_compute": ("none", "-", "[P]",
-                         "H §7: processor-only host compute; 'none' (memory-bound, H §7) or "
-                         "'accumulate_rate' (charge its Score/Context MACs at host_accumulate_rate)"),
 }
+
+# C_hi (operands cold from the measuring machine's own DRAM) per term and format:
+# reported diagnostic only, never composed with simulated memory time (H §10).
+C_HI_DIAGNOSTIC = {
+    "acc_score": {"e4m3": 147.0, "e5m2": 146.0, "int8": 148.0},
+    "acc_context": {"e4m3": 167.0, "e5m2": 166.0, "int8": 168.0},
+    "base_score": {"e4m3": 478.0, "e5m2": 470.0, "int8": 468.0},
+    "base_context": {"e4m3": 585.0, "e5m2": 585.0, "int8": 596.0},
+}
+C_HI_SOURCE = ("[M] median work/t of the (1,4) phases with cold operands (C_hi, rotating >= 1 GiB pool); "
+               "contains this machine's DRAM time (165 GB/s read), so it is a diagnostic and never added to "
+               "simulated memory time; " + _KH)
+
+
+def legacy_overrides(fmt):
+    """Overrides that reproduce the phase-5 assumed host model (``MODEL_VERSION`` <= phase5-2).
+
+    1,024 adds/ns accumulation for both terms, softmax off, no dispatch, no
+    processor-only compute, strict sum.
+    """
+    f = FORMAT_KEYS[fmt]
+    return {f"rate_acc_score_{f}": 1024.0, f"rate_acc_context_{f}": 1024.0, f"rate_softmax_{f}": 0.0,
+            "host_dispatch_ns": 0.0, "baseline_compute": "none", "host_overlap": "sum"}
+
+
+_CHOICES = dict(host_overlap=HOST_OVERLAPS, baseline_compute=BASELINE_COMPUTES,
+                gemv_compute_bound=("off", "on"), transposition=TRANSPOSITIONS)
 
 
 def host_params(overrides=None):
-    """Merged parameter values; rejects unknown names."""
+    """Merged parameter values; rejects unknown names and invalid values."""
     values = {name: entry[0] for name, entry in HOST_DEFAULTS.items()}
     for name, value in (overrides or {}).items():
         if name not in values:
@@ -59,12 +176,12 @@ def host_params(overrides=None):
     for name in ("c_sys", "bw_peak_gbps", "eta_mem"):
         if not values[name] > 0:
             raise ValueError(f"{name} must be positive")
-    for name in ("w_bytes", "act_bytes", "host_elementwise_rate", "host_accumulate_rate",
-                 "p_idle_w", "p_active_w"):
-        if values[name] < 0:
+    for name, value in values.items():
+        if name in _CHOICES:
+            if value not in _CHOICES[name]:
+                raise ValueError(f"{name} must be one of {_CHOICES[name]}")
+        elif name not in ("c_sys", "bw_peak_gbps", "eta_mem") and not value >= 0:
             raise ValueError(f"{name} must be nonnegative")
-    if values["baseline_compute"] not in ("none", "accumulate_rate"):
-        raise ValueError("baseline_compute must be 'none' or 'accumulate_rate'")
     return values
 
 
@@ -80,8 +197,9 @@ def memory_bound_ns(nbytes, params):
 
 
 def rate_ns(count, rate, params):
-    """Socket-rate term for one channel slice: ``count * C_sys / rate`` (0 if disabled)."""
-    return count * params["c_sys"] / rate if rate > 0 else 0.0
+    """Socket-rate term for one channel slice: ``count * C_sys / (rate * scale)`` (0 if disabled)."""
+    r = rate * params["host_rate_scale"]
+    return count * params["c_sys"] / r if r > 0 else 0.0
 
 
 def ns_to_cycles(ns, tck_ps):
@@ -105,54 +223,138 @@ def host_bytes(shape, params):
                 total=qkv_w + qkv_in + proj)
 
 
+def gemv_macs(shape, params):
+    """Weight-GEMV MACs per channel slice: QKV ``B*d_model*(H_q+2H_kv)*128 / C_sys``, projection."""
+    c = params["c_sys"]
+    qkv = shape["B"] * shape["d_model"] * (shape["H_q"] + 2 * shape["H_kv"]) * D_HEAD / c
+    proj = shape["B"] * shape["H_q"] * D_HEAD * shape["d_model"] / c
+    return dict(qkv=qkv, projection=proj)
+
+
 def _component(phase, name, ns, tck_ps, **detail):
     return dict(phase=phase, component=name, ns=ns, cycles=ns_to_cycles(ns, tck_ps), **detail)
 
 
-def pud_host_components(shape, layout, params, tck_ps):
-    """Host components of the PuD step (list of dicts with phase, component, ns, cycles)."""
+def _fmt(fmt):
+    if fmt not in FORMAT_KEYS:
+        raise ValueError(f"no host-model rates for format {fmt!r}")
+    return FORMAT_KEYS[fmt]
+
+
+def _overlapped(phase, name, work, rate, params, tck_ps, operand, overlap, tails):
+    """An accumulation-type term, serial (sum) or overlapped with its RD phases (max)."""
+    full = rate_ns(work, rate, params)
+    if not rate * params["host_rate_scale"] > 0:
+        work = 0  # term disabled: no work is charged (nor reported)
+    if params["host_overlap"] == "sum":
+        return _component(phase, name, full, tck_ps, kind="accumulation", adds=work, compute_ns=full)
+    if overlap is None or tails is None:
+        raise ValueError("host_overlap = 'max' needs the overlapped RD durations and tail fractions")
+    m_ns = overlap[operand] * tck_ps / 1000.0
+    tail = rate_ns(work * tails[operand], rate, params)
+    # T = max(C - tail, M) + tail: all but the last-arriving records' compute overlaps the RD phases.
+    charged = max(0.0, full - tail - m_ns) + tail
+    return _component(phase, name, charged, tck_ps, kind="accumulation", adds=work, compute_ns=full,
+                      overlap_ns=m_ns, tail_ns=tail, hidden_ns=full - charged)
+
+
+def _dispatch(phase, params, tck_ps):
+    return _component(phase, "dispatch", params["host_dispatch_ns"], tck_ps, kind="dispatch")
+
+
+def _weights(phase, name, shape, nbytes, macs, fmt, params, tck_ps):
+    """Weight-GEMV memory term (H §5) and the optional compute bound composed by host_overlap."""
+    mem = memory_bound_ns(nbytes, params)
+    out = [_component(phase, f"{name}_weights", mem, tck_ps, kind="memory", bytes=nbytes)]
+    if params["gemv_compute_bound"] == "on":
+        rate = params["rate_gemv_int8" if fmt == "int8" else "rate_gemv_fp8"]
+        comp = rate_ns(macs, rate, params)
+        extra = comp if params["host_overlap"] == "sum" else max(0.0, comp - mem)
+        out.append(_component(phase, f"{name}_compute_bound", extra, tck_ps, kind="gemv_compute",
+                              macs=macs, compute_ns=comp))
+    return out
+
+
+def pud_host_components(shape, layout, params, tck_ps, *, overlap=None, tails=None, transposes=None):
+    """Host components of the PuD step (list of dicts with phase, component, kind, ns, cycles).
+
+    ``overlap`` = {"score", "context": cycles of the RD phases the term may
+    overlap} and ``tails`` = {"score", "context": fraction of the term's work
+    in the last-arriving records} are needed for ``host_overlap = "max"``;
+    ``transposes`` = {transpose-phase label: bytes} of the read-back
+    transposes for ``transposition = "cpu_v2h"``.
+    """
+    f = _fmt(layout.fmt)
     nb = host_bytes(shape, params)
+    macs = gemv_macs(shape, params)
     adds = layout.host_adds()
     softmax_elems = layout.n_inst * layout.G * layout.L
-    acc_rate, elem_rate = params["host_accumulate_rate"], params["host_elementwise_rate"]
-    return [
-        _component("host_qkv", "qkv_weights", memory_bound_ns(nb["qkv"], params), tck_ps,
-                   kind="memory", bytes=nb["qkv"]),
-        _component("host_softmax", "score_accumulation", rate_ns(adds["score"], acc_rate, params), tck_ps,
-                   kind="accumulation", adds=adds["score"]),
-        _component("host_softmax", "softmax_elementwise", rate_ns(softmax_elems, elem_rate, params), tck_ps,
-                   kind="elementwise", elements=softmax_elems),
-        _component("host_proj", "context_accumulation", rate_ns(adds["context"], acc_rate, params), tck_ps,
-                   kind="accumulation", adds=adds["context"]),
-        _component("host_proj", "projection_weights", memory_bound_ns(nb["projection"], params), tck_ps,
-                   kind="memory", bytes=nb["projection"]),
-    ]
+    out = [_dispatch("host_qkv", params, tck_ps)]
+    out += _weights("host_qkv", "qkv", shape, nb["qkv"], macs["qkv"], layout.fmt, params, tck_ps)
+    out += [_dispatch("host_softmax", params, tck_ps),
+            _overlapped("host_softmax", "score_accumulation", adds["score"], params[f"rate_acc_score_{f}"],
+                        params, tck_ps, "score", overlap, tails),
+            _component("host_softmax", "softmax_elementwise",
+                       rate_ns(softmax_elems, params[f"rate_softmax_{f}"], params), tck_ps,
+                       kind="elementwise", elements=softmax_elems),
+            _dispatch("host_proj", params, tck_ps),
+            _overlapped("host_proj", "context_accumulation", adds["context"], params[f"rate_acc_context_{f}"],
+                        params, tck_ps, "context", overlap, tails)]
+    out += _weights("host_proj", "projection", shape, nb["projection"], macs["projection"], layout.fmt,
+                    params, tck_ps)
+    if params["transposition"] == "cpu_v2h":
+        if transposes is None:
+            raise ValueError("transposition = 'cpu_v2h' needs the read-back transpose bytes")
+        for label, nbytes in transposes.items():
+            out += [_dispatch(label, params, tck_ps),
+                    _component(label, "transpose", rate_ns(nbytes, params["rate_transpose_v2h"], params),
+                               tck_ps, kind="transpose", bytes=nbytes)]
+    return out
 
 
-def baseline_host_components(shape, L, G, n_inst, params, tck_ps):
+def baseline_rate(params, term, fmt, G):
+    """Processor-only dot-product rate (MACs/ns/socket) of ``baseline_compute`` (0 = none).
+
+    ``measured`` rates are keyed by format and ``G`` (K/V reuse); an
+    unmeasured ``G`` uses the next measured ``G`` above it (faster baseline,
+    conservative for PuD), capped at the largest measured ``G``.
+    """
+    mode = params["baseline_compute"]
+    if mode == "none":
+        return 0.0
+    if mode == "naive":
+        return params[f"rate_naive_{term}_{'int8' if fmt == 'int8' else 'fp8'}"]
+    g = next((g for g in BASELINE_G if g >= G), BASELINE_G[-1])
+    return params[f"rate_base_{term}_{_fmt(fmt)}_g{g}"]
+
+
+def baseline_host_components(shape, L, G, n_inst, params, tck_ps, *, fmt, overlap=None, tails=None):
     """Host components of the processor-only baseline (H §7: same host model).
 
-    Its dot products are memory-bound (no compute) unless ``baseline_compute``
-    is ``accumulate_rate``, which charges its Score and Context MACs
-    (``n_inst*G*L*128`` each) at ``host_accumulate_rate``.
+    Its Score / Context dot products (``n_inst*G*L*128`` MACs each) are
+    charged at ``baseline_rate`` (0 for ``baseline_compute = "none"``) and,
+    under ``host_overlap = "max"``, overlap the ``rd_k`` / ``rd_v`` streams
+    (``overlap``/``tails`` keyed "score"/"context" as for the PuD step).
     """
+    f = _fmt(fmt)
     nb = host_bytes(shape, params)
     macs = n_inst * G * L * D_HEAD
-    charge = params["baseline_compute"] == "accumulate_rate"
-    acc_rate, elem_rate = params["host_accumulate_rate"], params["host_elementwise_rate"]
+    gmacs = gemv_macs(shape, params)
     softmax_elems = n_inst * G * L
-    return [
-        _component("host_qkv", "qkv_weights", memory_bound_ns(nb["qkv"], params), tck_ps,
-                   kind="memory", bytes=nb["qkv"]),
-        _component("host_softmax", "score_mac", rate_ns(macs, acc_rate, params) if charge else 0.0, tck_ps,
-                   kind="accumulation", adds=macs if charge else 0),
-        _component("host_softmax", "softmax_elementwise", rate_ns(softmax_elems, elem_rate, params), tck_ps,
-                   kind="elementwise", elements=softmax_elems),
-        _component("host_proj", "context_mac", rate_ns(macs, acc_rate, params) if charge else 0.0, tck_ps,
-                   kind="accumulation", adds=macs if charge else 0),
-        _component("host_proj", "projection_weights", memory_bound_ns(nb["projection"], params), tck_ps,
-                   kind="memory", bytes=nb["projection"]),
-    ]
+    out = [_dispatch("host_qkv", params, tck_ps)]
+    out += _weights("host_qkv", "qkv", shape, nb["qkv"], gmacs["qkv"], fmt, params, tck_ps)
+    out += [_dispatch("host_softmax", params, tck_ps),
+            _overlapped("host_softmax", "score_mac", macs, baseline_rate(params, "score", fmt, G),
+                        params, tck_ps, "score", overlap, tails),
+            _component("host_softmax", "softmax_elementwise",
+                       rate_ns(softmax_elems, params[f"rate_softmax_{f}"], params), tck_ps,
+                       kind="elementwise", elements=softmax_elems),
+            _dispatch("host_proj", params, tck_ps),
+            _overlapped("host_proj", "context_mac", macs, baseline_rate(params, "context", fmt, G),
+                        params, tck_ps, "context", overlap, tails)]
+    out += _weights("host_proj", "projection", shape, nb["projection"], gmacs["projection"], fmt,
+                    params, tck_ps)
+    return out
 
 
 def phase_cycles(components):
@@ -160,6 +362,26 @@ def phase_cycles(components):
     out = {}
     for c in components:
         out[c["phase"]] = out.get(c["phase"], 0) + c["cycles"]
+    return out
+
+
+def ns_by_kind(components, tck_ps):
+    """Charged host time per component kind (memory, dispatch, accumulation, ...), in ns."""
+    out = {}
+    for c in components:
+        out[c["kind"]] = out.get(c["kind"], 0.0) + c["cycles"] * tck_ps / 1000.0
+    return out
+
+
+def c_hi_diagnostic(components, fmt, params):
+    """C_hi time of the accumulation / dot-product terms (diagnostic only, never composed)."""
+    f = _fmt(fmt)
+    names = {"score_accumulation": "acc_score", "context_accumulation": "acc_context",
+             "score_mac": "base_score", "context_mac": "base_context"}
+    out = {}
+    for c in components:
+        if c["component"] in names and c.get("adds"):
+            out[c["component"]] = c["adds"] * params["c_sys"] / C_HI_DIAGNOSTIC[names[c["component"]]][f]
     return out
 
 
