@@ -1,0 +1,112 @@
+PASS acc_score_e4m3_gpt3-6.7b_d1_u4                   max_err/tol=0 finite=1.000 nan=0.000 bit-equal-to-ascending=1.0000
+PASS acc_score_e4m3_gpt3-6.7b_d4_u8                   max_err/tol=0 finite=1.000 nan=0.000 bit-equal-to-ascending=1.0000
+PASS acc_score_e4m3_gpt3-6.7b_d8_u4                   max_err/tol=0 finite=1.000 nan=0.000 bit-equal-to-ascending=1.0000
+PASS acc_context_e4m3_gpt3-6.7b_d1_u4                 max_err/tol=0 finite=1.000 nan=0.000 bit-equal-to-ascending=1.0000
+PASS acc_context_e4m3_gpt3-6.7b_d4_u8                 max_err/tol=0 finite=1.000 nan=0.000 bit-equal-to-ascending=1.0000
+PASS acc_context_e4m3_gpt3-6.7b_d8_u4                 max_err/tol=0 finite=1.000 nan=0.000 bit-equal-to-ascending=1.0000
+PASS softmax_e4m3_gpt3-6.7b_d1_u4                     equal=1.00000 max_step=0
+PASS phase_softmax_e4m3_gpt3-6.7b_d1_u4               equal=1.00000 max_step=0
+PASS base_score_e4m3_gpt3-6.7b_d1_u4                  max_err/tol=0.00973
+PASS base_context_e4m3_gpt3-6.7b_d1_u4                max_err/tol=0
+PASS naive_score_e4m3_gpt3-6.7b_d1_u4                 max_err/tol=0.00457
+PASS naive_context_e4m3_gpt3-6.7b_d1_u4               max_err/tol=0
+PASS transpose_v2h_e4m3_gpt3-6.7b_d1_u4               bit-exact=True
+PASS acc_score_e4m3_llama3.1-8b_d1_u4                 max_err/tol=0 finite=1.000 nan=0.000 bit-equal-to-ascending=1.0000
+PASS acc_score_e4m3_llama3.1-8b_d4_u8                 max_err/tol=0 finite=1.000 nan=0.000 bit-equal-to-ascending=1.0000
+PASS acc_score_e4m3_llama3.1-8b_d8_u4                 max_err/tol=0 finite=1.000 nan=0.000 bit-equal-to-ascending=1.0000
+PASS acc_context_e4m3_llama3.1-8b_d1_u4               max_err/tol=0 finite=1.000 nan=0.000 bit-equal-to-ascending=1.0000
+PASS acc_context_e4m3_llama3.1-8b_d4_u8               max_err/tol=0 finite=1.000 nan=0.000 bit-equal-to-ascending=1.0000
+PASS acc_context_e4m3_llama3.1-8b_d8_u4               max_err/tol=0 finite=1.000 nan=0.000 bit-equal-to-ascending=1.0000
+PASS softmax_e4m3_llama3.1-8b_d1_u4                   equal=1.00000 max_step=0
+PASS phase_softmax_e4m3_llama3.1-8b_d1_u4             equal=1.00000 max_step=0
+PASS base_score_e4m3_llama3.1-8b_d1_u4                max_err/tol=0.0166
+PASS base_context_e4m3_llama3.1-8b_d1_u4              max_err/tol=0
+PASS naive_score_e4m3_llama3.1-8b_d1_u4               max_err/tol=0.0104
+PASS naive_context_e4m3_llama3.1-8b_d1_u4             max_err/tol=0
+PASS transpose_v2h_e4m3_llama3.1-8b_d1_u4             bit-exact=True
+PASS acc_score_e4m3_llama3.1-70b_d1_u4                max_err/tol=0 finite=1.000 nan=0.000 bit-equal-to-ascending=1.0000
+PASS acc_score_e4m3_llama3.1-70b_d4_u8                max_err/tol=0 finite=1.000 nan=0.000 bit-equal-to-ascending=1.0000
+PASS acc_score_e4m3_llama3.1-70b_d8_u4                max_err/tol=0 finite=1.000 nan=0.000 bit-equal-to-ascending=1.0000
+PASS acc_context_e4m3_llama3.1-70b_d1_u4              max_err/tol=0 finite=1.000 nan=0.000 bit-equal-to-ascending=1.0000
+PASS acc_context_e4m3_llama3.1-70b_d4_u8              max_err/tol=0 finite=1.000 nan=0.000 bit-equal-to-ascending=1.0000
+PASS acc_context_e4m3_llama3.1-70b_d8_u4              max_err/tol=0 finite=1.000 nan=0.000 bit-equal-to-ascending=1.0000
+PASS softmax_e4m3_llama3.1-70b_d1_u4                  equal=0.99999 max_step=1
+PASS phase_softmax_e4m3_llama3.1-70b_d1_u4            equal=1.00000 max_step=0
+PASS base_score_e4m3_llama3.1-70b_d1_u4               max_err/tol=0.0237
+PASS base_context_e4m3_llama3.1-70b_d1_u4             max_err/tol=0
+PASS naive_score_e4m3_llama3.1-70b_d1_u4              max_err/tol=0.0104
+PASS naive_context_e4m3_llama3.1-70b_d1_u4            max_err/tol=0.00409
+PASS transpose_v2h_e4m3_llama3.1-70b_d1_u4            bit-exact=True
+PASS acc_score_e5m2_gpt3-6.7b_d1_u4                   max_err/tol=0.00785 finite=1.000 nan=0.000 bit-equal-to-ascending=0.9971
+PASS acc_score_e5m2_gpt3-6.7b_d4_u8                   max_err/tol=0.00594 finite=1.000 nan=0.000 bit-equal-to-ascending=0.9999
+PASS acc_score_e5m2_gpt3-6.7b_d8_u4                   max_err/tol=0.00472 finite=1.000 nan=0.000 bit-equal-to-ascending=1.0000
+PASS acc_context_e5m2_gpt3-6.7b_d1_u4                 max_err/tol=n/a finite=0.000 nan=1.000 bit-equal-to-ascending=1.0000
+PASS acc_context_e5m2_gpt3-6.7b_d4_u8                 max_err/tol=0.0337 finite=0.031 nan=0.801 bit-equal-to-ascending=0.9736
+PASS acc_context_e5m2_gpt3-6.7b_d8_u4                 max_err/tol=0.0342 finite=0.181 nan=0.488 bit-equal-to-ascending=0.8779
+PASS softmax_e5m2_gpt3-6.7b_d1_u4                     equal=1.00000 max_step=0
+PASS phase_softmax_e5m2_gpt3-6.7b_d1_u4               equal=1.00000 max_step=0
+PASS base_score_e5m2_gpt3-6.7b_d1_u4                  max_err/tol=0.0493
+PASS base_context_e5m2_gpt3-6.7b_d1_u4                max_err/tol=0.245
+PASS naive_score_e5m2_gpt3-6.7b_d1_u4                 max_err/tol=0.0454
+PASS naive_context_e5m2_gpt3-6.7b_d1_u4               max_err/tol=0.192
+PASS acc_score_e5m2_llama3.1-8b_d1_u4                 max_err/tol=0.0103 finite=1.000 nan=0.000 bit-equal-to-ascending=0.9979
+PASS acc_score_e5m2_llama3.1-8b_d4_u8                 max_err/tol=0.00594 finite=1.000 nan=0.000 bit-equal-to-ascending=0.9999
+PASS acc_score_e5m2_llama3.1-8b_d8_u4                 max_err/tol=0.00595 finite=1.000 nan=0.000 bit-equal-to-ascending=1.0000
+PASS acc_context_e5m2_llama3.1-8b_d1_u4               max_err/tol=n/a finite=0.000 nan=1.000 bit-equal-to-ascending=1.0000
+PASS acc_context_e5m2_llama3.1-8b_d4_u8               max_err/tol=0.0459 finite=0.031 nan=0.818 bit-equal-to-ascending=0.9731
+PASS acc_context_e5m2_llama3.1-8b_d8_u4               max_err/tol=0.0342 finite=0.174 nan=0.495 bit-equal-to-ascending=0.8796
+PASS softmax_e5m2_llama3.1-8b_d1_u4                   equal=1.00000 max_step=0
+PASS phase_softmax_e5m2_llama3.1-8b_d1_u4             equal=1.00000 max_step=0
+PASS base_score_e5m2_llama3.1-8b_d1_u4                max_err/tol=0.0554
+PASS base_context_e5m2_llama3.1-8b_d1_u4              max_err/tol=0.26
+PASS naive_score_e5m2_llama3.1-8b_d1_u4               max_err/tol=0.0444
+PASS naive_context_e5m2_llama3.1-8b_d1_u4             max_err/tol=0.177
+PASS acc_score_e5m2_llama3.1-70b_d1_u4                max_err/tol=0.0129 finite=1.000 nan=0.000 bit-equal-to-ascending=0.9981
+PASS acc_score_e5m2_llama3.1-70b_d4_u8                max_err/tol=0.00771 finite=1.000 nan=0.000 bit-equal-to-ascending=0.9999
+PASS acc_score_e5m2_llama3.1-70b_d8_u4                max_err/tol=0.00595 finite=1.000 nan=0.000 bit-equal-to-ascending=1.0000
+PASS acc_context_e5m2_llama3.1-70b_d1_u4              max_err/tol=n/a finite=0.000 nan=1.000 bit-equal-to-ascending=1.0000
+PASS acc_context_e5m2_llama3.1-70b_d4_u8              max_err/tol=0.0459 finite=0.029 nan=0.816 bit-equal-to-ascending=0.9749
+PASS acc_context_e5m2_llama3.1-70b_d8_u4              max_err/tol=0.0364 finite=0.166 nan=0.508 bit-equal-to-ascending=0.8859
+PASS softmax_e5m2_llama3.1-70b_d1_u4                  equal=1.00000 max_step=0
+PASS phase_softmax_e5m2_llama3.1-70b_d1_u4            equal=1.00000 max_step=0
+PASS base_score_e5m2_llama3.1-70b_d1_u4               max_err/tol=0.0565
+PASS base_context_e5m2_llama3.1-70b_d1_u4             max_err/tol=0.26
+PASS naive_score_e5m2_llama3.1-70b_d1_u4              max_err/tol=0.0495
+PASS naive_context_e5m2_llama3.1-70b_d1_u4            max_err/tol=0.347
+PASS acc_score_int8_gpt3-6.7b_d1_u4                   bit-exact=True
+PASS acc_score_int8_gpt3-6.7b_d4_u8                   bit-exact=True
+PASS acc_score_int8_gpt3-6.7b_d8_u4                   bit-exact=True
+PASS acc_context_int8_gpt3-6.7b_d1_u4                 bit-exact=True
+PASS acc_context_int8_gpt3-6.7b_d4_u8                 bit-exact=True
+PASS acc_context_int8_gpt3-6.7b_d8_u4                 bit-exact=True
+PASS softmax_int8_gpt3-6.7b_d1_u4                     equal=1.00000 max_step=0
+PASS phase_softmax_int8_gpt3-6.7b_d1_u4               equal=1.00000 max_step=0
+PASS base_score_int8_gpt3-6.7b_d1_u4                  bit-exact=True
+PASS base_context_int8_gpt3-6.7b_d1_u4                bit-exact(acc*scale)=True
+PASS naive_score_int8_gpt3-6.7b_d1_u4                 bit-exact=True
+PASS naive_context_int8_gpt3-6.7b_d1_u4               bit-exact(acc*scale)=True
+PASS acc_score_int8_llama3.1-8b_d1_u4                 bit-exact=True
+PASS acc_score_int8_llama3.1-8b_d4_u8                 bit-exact=True
+PASS acc_score_int8_llama3.1-8b_d8_u4                 bit-exact=True
+PASS acc_context_int8_llama3.1-8b_d1_u4               bit-exact=True
+PASS acc_context_int8_llama3.1-8b_d4_u8               bit-exact=True
+PASS acc_context_int8_llama3.1-8b_d8_u4               bit-exact=True
+PASS softmax_int8_llama3.1-8b_d1_u4                   equal=1.00000 max_step=0
+PASS phase_softmax_int8_llama3.1-8b_d1_u4             equal=1.00000 max_step=0
+PASS base_score_int8_llama3.1-8b_d1_u4                bit-exact=True
+PASS base_context_int8_llama3.1-8b_d1_u4              bit-exact(acc*scale)=True
+PASS naive_score_int8_llama3.1-8b_d1_u4               bit-exact=True
+PASS naive_context_int8_llama3.1-8b_d1_u4             bit-exact(acc*scale)=True
+PASS acc_score_int8_llama3.1-70b_d1_u4                bit-exact=True
+PASS acc_score_int8_llama3.1-70b_d4_u8                bit-exact=True
+PASS acc_score_int8_llama3.1-70b_d8_u4                bit-exact=True
+PASS acc_context_int8_llama3.1-70b_d1_u4              bit-exact=True
+PASS acc_context_int8_llama3.1-70b_d4_u8              bit-exact=True
+PASS acc_context_int8_llama3.1-70b_d8_u4              bit-exact=True
+PASS softmax_int8_llama3.1-70b_d1_u4                  equal=1.00000 max_step=0
+PASS phase_softmax_int8_llama3.1-70b_d1_u4            equal=1.00000 max_step=0
+PASS base_score_int8_llama3.1-70b_d1_u4               bit-exact=True
+PASS base_context_int8_llama3.1-70b_d1_u4             bit-exact(acc*scale)=True
+PASS naive_score_int8_llama3.1-70b_d1_u4              bit-exact=True
+PASS naive_context_int8_llama3.1-70b_d1_u4            bit-exact(acc*scale)=True
+0 failure(s)

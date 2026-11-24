@@ -780,3 +780,171 @@ be stronger than in §2.1 (see §6.3, items 1–2).
     reproducibility is limited to "same container class, quiesced".
   - The precedent gap (§6.2 net effect) remains a disclosed novelty, not a
     precedent-backed practice.
+
+## 7. Measurement results (2026-11-24)
+
+Stage 1 only (measurement). Nothing here changes `host_model.py` or any
+decision. Sources, flags, raw data and the full tables are in
+[`experiments/host_kernels/`](../../../../experiments/host_kernels/README.md)
+(`data/tables.md`, `data/summary.csv`, raw `data/samples.csv.xz`,
+`data/launches.csv`). Every value below is **Verified (machine)** from those
+files unless labeled otherwise; "rate" = model work / measured phase time,
+per socket.
+
+### 7.1 Conditions
+
+- **Machine:** AMD EPYC 9335 (Zen 5), 32 physical cores pinned (CPUs 0–31,
+  one per core; SMT siblings 32–63 idle), 4 CCDs × 8. Probe:
+  `data/machine_probe.txt`. BIOS power, cTDP, turbo and C-state settings,
+  DIMM population and memory speed are **neither observable nor controlled**
+  from the container.
+- **Load (R3):** gate fixed in advance at 0.75 CPU-equivalents of
+  non-benchmark use (`/proc/stat` busy minus the benchmark's own CPU time),
+  checked over a 2 s pre-window and over each launch. 151 launches between
+  09:27 and 09:46 UTC; 150 accepted (30 per unit), 1 rejected (launch 34,
+  1.02) and excluded. Over all launches, pre-window ≤ 0.45, accepted
+  during-launch ≤ 0.75. The during-launch value is a difference of two
+  CPU-time counters and is noisy (−0.89 to +1.02 observed), so it is an
+  approximate check; the pre-window value is exact to jiffy resolution. The other agent's simulation sweep was not running
+  during this window. `/proc/loadavg` (logged) is dominated by the
+  benchmark itself (1.4–21.5).
+- **Frequency (R4):** a per-thread dependent-`add` probe after every
+  dispatch, calibrated at 4.41 GHz on one idle core (machine max 4.42 GHz;
+  the FP32-add probe then gives exactly 32.0 lanes/cycle). 32-thread median
+  over threads and repetitions: in-cache (`lo`) phases 3.44–4.38 GHz, cold
+  (`hi`) 4.12–4.41 GHz, register-heavy peaks 3.13–4.07 GHz (VNNI lowest).
+  The all-core frequency therefore depends on the kernel and is ≈ 3.4–3.9 GHz
+  for the dense AVX-512 phases. The probe runs right after the timed
+  interval, not inside it (Inferred to reflect the kernel's frequency because
+  it follows within ~10 µs).
+- **Build:** gcc 13.3.0 `-O3 -march=znver4 -mtune=znver4`, `-DVW=512
+  -mprefer-vector-width=512` (and a 256-bit build `-DVW=256
+  -mprefer-vector-width=256`), explicit intrinsics; zmm (resp. ymm) code in
+  every kernel confirmed in `data/disasm_summary.txt`; source SHA-256 in
+  `data/build_info.txt`. FTZ/DAZ set (MXCSR 0x9fc0). THP `madvise`, not
+  requested: 4 KiB pages.
+- **Correctness (R5):** every kernel and format at both widths matches the
+  NumPy reference built from `tools/pud_du_generator/replay.py`
+  (`data/check_hk512.txt`, `check_hk256.txt`): INT8 folds and dot products
+  bit-exact; FP8 folds within FP32 reassociation tolerance (E4M3 also
+  bit-equal to the W §8 ascending order); softmax codes 100% equal to
+  `encode_run_format(host_softmax(x))`; transposition bit-exact.
+- **Statistic (R7):** median of per-launch medians over 30 launches, bootstrap
+  95% CI over launches; all samples kept.
+
+### 7.2 Measured rates vs. today's assumed values
+
+Phase = one decode step's work for one socket (128 instances), 32 threads,
+512-bit, dispatch + barrier included. Best `k = 1` point `(1,4)`; ranges over
+the three shapes.
+
+| Model parameter (today) | Format | `C_lo` rate (in cache) | `C_hi` rate (cold, this DRAM) | L2-block peak |
+| --- | --- | --- | --- | --- |
+| `host_accumulate_rate` = 1024 adds/ns `[A]` — Score | E4M3 / E5M2 | 634–750 | 141–148 | 749 / 828 |
+| | INT8 | 1,264–2,045 | 141–149 | 2,337 |
+| — Context | E4M3 / E5M2 | 650–796 | 151–168 | 852 / 860 |
+| | INT8 | 1,456–2,457 | 157–168 | 3,344 |
+| `host_elementwise_rate` = 0 (softmax off) | all | 17–83 elements/ns (15.4–25.9 µs per phase) | 13–22 elements/ns (20–95 µs) | 138–165 |
+| `baseline_compute` = none (0) — Score `q·K` | INT8 (VNNI) | 1,431–6,509 MACs/ns (23–41 µs) | 142–772 (memory-bound) | 9,671 |
+| | E4M3 / E5M2 (BF16) | 789–3,876 (42–70 µs) | 141–778 | 3,485 / 3,368 |
+| — Context `S·V` | INT8 (VNNI) | 1,499–7,767 (22–35 µs) | 152–1,170 | 12,373 |
+| | E4M3 / E5M2 (BF16) | 753–3,675 (43–74 µs) | 148–1,135 | 3,156 / 3,351 |
+| transposition (ideal, 0 s) | V→H | 499–897 B/ns (gpt3, 70b) | 47–48 B/ns | 1,595 B/ns |
+
+Example (llama3.1-8b, `(1,4)`, E4M3): today's model charges 130 + 131 µs of
+Score + Context accumulation; measured `C_lo` = 182 + 172 µs (0.73× / 0.78×
+the assumed rate), `C_hi` = 905 + 805 µs. INT8: `C_lo` = 73 + 63 µs. The
+smaller `(4,8)`/`(8,4)` phases reach lower rates (189–733 FP8, 207–1,813
+INT8) because the fixed dispatch cost (below) is a larger share. Full table
+per kernel × format × shape × `(d,u)`: `data/tables.md`.
+
+### 7.3 Further results
+
+- **Dispatch + barrier** of one phase (empty kernel, 32 threads): 15.0 µs
+  with sleeping workers (futex wake), 2.1 µs with spinning workers. This is
+  most of the softmax phase (15–26 µs) and 26–75% of `C_lo` of the
+  `(4,8)`/`(8,4)` accumulation phases. The model has no per-phase constant; a rate
+  alone cannot represent it.
+- **Fused `host_softmax` phase** (accumulate + softmax in one dispatch),
+  `C_lo`: E4M3 54 / 189 / 370 µs (gpt3 / 8b / 70b), INT8 28 / 79 / 144 µs —
+  about the sum of the two kernels minus one dispatch.
+- **Instruction peaks** (32 threads, register-only, measured): `vpdpbusd`
+  14,620 MACs/ns (1.88 zmm/cycle/core at 3.79 GHz), `vdpbf16ps` 7,427
+  MACs/ns (1.83/cycle), `vaddps` 3,751 adds/ns (1.80/cycle), `vpaddd` 5,869
+  lanes/ns (2.83/cycle). Fractions (L2-block peak / instruction peak): INT8
+  Score 66%, INT8 Context 85% of `vpdpbusd`; FP8 Score/Context 42–47% of
+  `vdpbf16ps` (bound by the in-kernel FP8→BF16 decode); FP8 accumulation
+  20–23% of `vaddps` (decode-bound), INT8 accumulation 40–57% of `vpaddd`.
+  Naive scalar loops are 31–92× slower than the optimized `C_lo`.
+- **Streaming (R6):** measured read bandwidth of this machine **165.3 GB/s**
+  (32 threads, 2 GiB, AVX-512 loads; 16 threads already saturate it). With
+  1 GiB of cold K or V (4,096 instances, outputs consumed in an L2 window)
+  the baseline kernels reach 162–166 GB/s (Score, 98–101%) and 149–150 GB/s
+  (Context, 90–91%) — above the pre-stated 80%, so the baseline dot products
+  are memory-bound on this machine. At phase size with cold, rotating
+  outputs, Score reaches 96–142 GB/s: the write-allocate traffic of the
+  FP32 score output then competes for bandwidth.
+- **Thread scaling** (llama3.1-8b, E4M3 accumulation, `lo`): 30 / 226 / 731
+  adds/ns at 1 / 8 / 32 threads (frequency 4.41 / 4.21 / 3.68 GHz); 32
+  threads give 24× one thread. 64 threads (SMT, N4) are slower in-cache
+  (663) except for L2-block peaks (860).
+- **256- vs 512-bit (R4):** the 256-bit build is 0.4–0.9× the 512-bit rate
+  in cache and equal (0.98–1.01×) cold; it runs up to 0.4 GHz higher. No
+  AVX-512 penalty outweighs the width on this core.
+- **Weight GEMVs (N5, bound only, Inferred arithmetic):** compute at the
+  measured instruction peak vs. the model's memory term
+  `bytes/(C_sys·eta·BW)`: `C/M = B·130.6/peak` = 0.14 (INT8, `B = 16`) and
+  0.28 (BF16 peak, `B = 16`); 0.04 / 0.07 for `B = 4`. With the measured FP8
+  decode efficiency (~45% of the BF16 peak) `C/M` ≈ 0.6 for `B = 16`. §2.2's
+  and §6.3.8's "≥ 100×" do not hold for `B = 16`; the GEMVs stay
+  memory-bound, but not by orders of magnitude.
+
+### 7.4 Requirements status
+
+| Req. | Status |
+| --- | --- |
+| R1 | Met: phase size per socket, 32 pinned physical cores, dispatch + barrier inside the interval, distinct per-instance buffers; peaks reported separately. Limitation: for phase inputs > 96 MiB (llama3.1-8b/70b at `d = 1`), `C_lo` cycles each thread's instances through a private 3 MiB window (marked `*` in the tables), because the full phase does not fit in cache. |
+| R2 | Met: `C_lo` and `C_hi` (≥ 1 GiB rotating pool, ≥ 8× L3) for every phase; THP reported. |
+| R3 | Met: pre-stated gate, every launch logged, one rejection excluded; BIOS settings disclosed as not observable. |
+| R4 | Met: per-thread frequency of every repetition, disassembly, flags, FTZ/DAZ, 256 vs 512. The probe follows the timed interval rather than running inside it. |
+| R5 | Met (see §7.1). |
+| R6 | Met: VNNI and FP8→BF16 kernels with naive references and fractions of a *measured* instruction peak (not a datasheet port count); streaming ≥ 80% of measured read bandwidth. |
+| R7 | Met: 30 accepted launches per unit, median of per-launch medians with bootstrap CI, raw samples, sources, flags, probe and hashes committed. |
+
+Deviations from §4 (Proposal): 50 timed repetitions per launch (§4.3 said
+≥ 100; R7 sets no count; 1- and 8-thread units use 15 / 30); the §4.3
+acceptance test "time per element flat within ±5% across block sizes" was
+not run (no size sweep); N1 measures vertical→horizontal only (the H→V
+direction for replica writes is not measured); FP8 folds are reassociated
+SIMD sums, not the W §8 ascending order (bit-equal for E4M3 on these inputs,
+rounding-level differences for E5M2).
+
+### 7.5 Surprises and caveats
+
+1. **This machine's DRAM is not much faster than the simulated memory.**
+   Measured read bandwidth is 165 GB/s, vs. 153.6 GB/s simulated peak
+   (8 × 19.2) and 130.6 GB/s at `eta_mem = 0.85`. §6.3.1's premise "the real
+   DDR5 is at least ~2.6× faster" is false here (the DIMM population is not
+   visible). Every `C_hi` of a byte-per-operation kernel is therefore this
+   machine's own memory time (e.g. the 128 MiB llama3.1-8b Score read-back:
+   `C_hi` 905 µs vs. the simulated read-back of the same bytes), so `C_hi + M`
+   would double-count and `max(C_hi, M)` ≈ `M`. `C_hi` is an upper bound on
+   core-side cost only in that sense.
+2. **Dispatch cost (15 µs per phase with sleeping workers)** is comparable to
+   the softmax and small accumulation phases; it is outside today's
+   rate-only model.
+3. **FP8 accumulation is decode-bound** at 0.6–0.8× the assumed 1,024 adds/ns
+   (in cache); INT8 is 1.2–2.4× faster than assumed. The format-keyed
+   parameter of §4.4 matters (factor ~3 between FP8 and INT8).
+4. **L0 E5M2 Context partial sums contain 0.7% inf/NaN codes** (from the
+   repository's own PuD arithmetic tables), so almost every E5M2 Context fold
+   of a 2,048-chunk row is NaN. It does not change timing (E5M2 = E4M3
+   times), but it is a functional property of L0 E5M2 worth knowing.
+5. The `lo` transposition of the 128 MiB llama3.1-8b read-back is not cache
+   resident (its 3 MiB input + 3 MiB output windows exceed the CCD's L3) and
+   should not be used as `C_lo` (137 B/ns); the gpt3 and 70b values and the
+   L2-block peak bound it. `vpaddd` at 8 threads (652 lanes/ns, below 8× the
+   1-thread value) is unexplained; it is a diagnostic only.
+6. Unverified: why `C_lo` rates fall short of the L2-block peak for the
+   largest phases beyond L3 bandwidth (no counters); the all-core frequency
+   under other tenants' load (not measured by design).

@@ -1,0 +1,40 @@
+== build/hk512
+function          insns   zmm   ymm   xmm  key instructions (count)
+acc_e4m3            128    58     0     3  vaddps:15, vpternlogd:2, vpmovzxbw:2
+acc_e5m2            125    59     0     3  vaddps:15, vpternlogd:2, vpmovzxbw:2
+acc_int8            120    30     6     5  vaddps:4
+sm_e4m3             106    49     6    21  vaddps:4, vscalefps:1
+sm_e5m2             106    49     6    21  vaddps:4, vscalefps:1
+sm_int8             115    45     9    36  vaddps:4, vscalefps:1
+bs_i8_any          2678  2605     0     3  vpdpbusd:1728
+bc_i8_any          1652  1339     0     6  vpdpbusd:640
+bs_bf_e4m3          391   274     0     3  vdpbf16ps:40, vpternlogd:14, vpmovzxbw:14
+bs_bf_e5m2          399   285     0     3  vdpbf16ps:40, vpternlogd:14, vpmovzxbw:14
+bc_bf_e4m3         3337  2996     0     8  vdpbf16ps:640, vpternlogd:224, vpmovzxbw:224
+bc_bf_e5m2         3554  3217     0     8  vdpbf16ps:640, vpternlogd:224, vpmovzxbw:224
+tr_v2h_k            106    62     0    56  vgf2p8affineqb:8
+readbw_k             33    14     0     2
+peak_dpbusd_k       123    81     0     3  vpdpbusd:12
+peak_dpbf16_k        97    59     3    10  vdpbf16ps:12, vaddps:14
+peak_addps_k         98    58     3    14  vaddps:26
+peak_paddd_k        109    69     0     3
+== build/hk256
+function          insns   zmm   ymm   xmm  key instructions (count)
+acc_e4m3            123     0    52     3  vaddps:12, vpternlogd:2, vpmovzxbw:2
+acc_e5m2            120     0    53     3  vaddps:12, vpternlogd:2, vpmovzxbw:2
+acc_int8            116     0    28    11  vaddps:3
+sm_e4m3              96     0    48    21  vaddps:3, vscalefps:1
+sm_e5m2              96     0    48    21  vaddps:3, vscalefps:1
+sm_int8             103     0    44    35  vaddps:3, vscalefps:1
+bs_i8_any          2679     0  2605     3  vpdpbusd:1728
+bc_i8_any          1715     0  1355     8  vpdpbusd:640
+bs_bf_e4m3          391     0   274     3  vdpbf16ps:40, vpternlogd:14, vpmovzxbw:14
+bs_bf_e5m2          398     0   285     3  vdpbf16ps:40, vpternlogd:14, vpmovzxbw:14
+bc_bf_e4m3         3375     0  2996    10  vdpbf16ps:640, vpternlogd:224, vpmovzxbw:224
+bc_bf_e5m2         3593     0  3217    10  vdpbf16ps:640, vpternlogd:224, vpmovzxbw:224
+tr_v2h_k            119     0    91    16  vgf2p8affineqb:16
+readbw_k             33     0    14     2
+peak_dpbusd_k       123     0    81     3  vpdpbusd:12
+peak_dpbf16_k        93     0    59     9  vdpbf16ps:12, vaddps:13
+peak_addps_k         94     0    58    13  vaddps:25
+peak_paddd_k        109     0    69     3
