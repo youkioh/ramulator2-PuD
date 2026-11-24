@@ -17,8 +17,8 @@ DATA, FIG = HERE / "data", HERE / "fig"
 SHAPES = ("gpt3-6.7b", "llama3.1-8b", "llama3.1-70b")
 KS = (1, 2, 4, 8, 16, 64)
 PARTS = (("pud", "PuD compute"), ("readback", "partial-sum readback"),
-         ("host_accumulation", "host accumulation"), ("write", "host writes"),
-         ("host_other", "other host (QKV, proj.)"))
+         ("host_accumulation", "host accumulation (proc.: dot products)"), ("write", "host writes"),
+         ("host_other", "other host (QKV, proj., dispatch, softmax)"))
 COLORS = ("#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4")  # dataviz categorical slots 1-5
 INK, MUTED, GRID = "#1f1f1e", "#6b6a63", "#e4e3dd"
 

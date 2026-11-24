@@ -64,8 +64,9 @@ paths (each affected one carries a dated scope note).
 - [pud-energy-power-model](decisions/pud-energy-power-model.md) — `PuDEnergy`
   plugin, DDR4 IDD constants, `k` scaling, background/refresh, peak power.
 - [pud-e2e-attention-host-model](decisions/pud-e2e-attention-host-model.md) —
-  `PUD_TRACE 3` phases and host RD/WR, analytical CPU host, measurement
-  boundary, baselines, scale-down rule.
+  `PUD_TRACE 3` phases and host RD/WR, analytical CPU host (calibrated host
+  compute rates, `sum`/`max` composition, §10), measurement boundary,
+  baselines, scale-down rule.
 
 ## References (`references/`)
 
@@ -97,8 +98,12 @@ energy and end-to-end snapshots are:
 - [corrected FP8 arithmetic cost](references/investigations/2026-11-20-fp8-corrected-arithmetic-cost.md)
   (opt-in corrected FP8 ADD/MUL levels; exploration, not a decision)
 - [e2e attention latency/energy results](references/investigations/2026-11-20-e2e-attention-energy-results.md)
-  (Phase-5 sweep: `k = 1` vs PAGE `k`, (d,u) decomposition, energy, peak
-  power, validations; data and scripts in `experiments/pud_e2e_results/`)
+  (Phase-5 sweep, regenerated with the calibrated host model: `k = 1` vs
+  PAGE `k`, (d,u) decomposition, energy, peak power, host-rate break-even,
+  validations; data and scripts in `experiments/pud_e2e_results/`)
+- [host-compute measurement methodology](references/investigations/2026-11-24-host-compute-measurement-methodology.md)
+  (2026-11-24: precedent, soundness review, and the stage-1 host-kernel
+  measurement on the EPYC 9335; data in `experiments/host_kernels/`)
 
 ## Plans (`plans/`)
 

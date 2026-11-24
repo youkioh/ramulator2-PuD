@@ -1,16 +1,15 @@
 # Phase-5 e2e result data
 
-**Note (2026-11-24): the CSVs here and the figures in `../fig/` were produced
-with the old PuDEnergy default `n_energy_fraction = 0.504` (`MODEL_VERSION
-phase5-1`).** The default is now 0.88 (decision
-`docs/pud/decisions/pud-energy-power-model.md` §2). They have not been
-regenerated; do not combine them with runs made at the new default without
-labelling the setting.
+Provenance: every CSV here and every figure in `../fig/` is from
+`MODEL_VERSION phase5-3` — PuDEnergy default `n_energy_fraction = 0.88`
+(decision `docs/pud/decisions/pud-energy-power-model.md` §2) and the
+calibrated host model (decision
+`docs/pud/decisions/pud-e2e-attention-host-model.md` §10 "Host-compute
+calibration"; `[M]` rates from `experiments/host_kernels/`). The series
+`calibration-legacy` re-runs the phase-5 assumed host model
+(`host_model.legacy_overrides`) with the same simulator and energy default.
 
-Effect of 0.88, exact from the cached energy records: PuD dynamic energy
-+1.6–3.2% (median +1.9%), DRAM total +0.06–2.4% (median +0.4%); latency,
-throughput, bus, conventional/I/O/background/refresh/host energy unchanged;
-peak power possibly changed only where a peak window holds `N` commands
-(unchanged at the two re-simulated points). Details and the rerun recipe:
-`docs/pud/references/investigations/2026-11-20-e2e-attention-energy-results.md`
-(note at the top, and §11).
+Files: one CSV per sweep series (`sweep.py`); `breakeven.csv`,
+`rate-axis.csv`, `breakeven-validation.csv` from `breakeven.py` (phase-additive
+recomposition of the host phases); `calibration_*.csv` from `calibrate.py`.
+Report: `docs/pud/references/investigations/2026-11-20-e2e-attention-energy-results.md`.
