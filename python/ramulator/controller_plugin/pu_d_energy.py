@@ -32,7 +32,7 @@ class PuDEnergy(Component):
     ipp7 = Param(float, default=-1.0, cpp_type="double")
     chips = Param(int, default=-1)
     wordline_increment = Param(float, default=0.22, cpp_type="double")
-    n_energy_fraction = Param(float, default=0.504, cpp_type="double")
+    n_energy_fraction = Param(float, default=0.88, cpp_type="double")
     oc_energy_fraction = Param(float, default=0.0, cpp_type="double")
     salp_periphery_fraction = Param(float, default=0.496, cpp_type="double")
     io_energy_pj_per_bit = Param(float, default=11.3, cpp_type="double")

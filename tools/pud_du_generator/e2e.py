@@ -34,7 +34,8 @@ from .workload import DuWorkload
 
 RESULT_SCHEMA = "pud-e2e-result"
 RESULT_SCHEMA_VERSION = 1
-MODEL_VERSION = "phase5-1"   # bump when a change alters cached results (phase5-1: fair v3 burst admission)
+MODEL_VERSION = "phase5-2"   # bump when a change alters cached results (phase5-1: fair v3 burst admission;
+                             # phase5-2: PuDEnergy n_energy_fraction default 0.504 -> 0.88)
 TRACE_WINDOW_CK_DEFAULT = 256  # [P] energy window trace for per-phase attribution
 BASELINES = ("none", "analytical", "simulated")
 # Controller parameters a configuration may set (sensitivity only; W §5 seam).

@@ -9,7 +9,7 @@ from tools.pud_energy.analytical import host_traffic_dram_analytical
 
 PRESET = dict(vdd=1.2, vpp=2.5, idd0=55, ipp0=3, idd2n=39, idd3n=47, ipp3n=4.5, idd4r=147,
               idd4w=181, idd5r=49, ipp5r=5.5, idd7=228, ipp7=16, chips=8, wordline_increment=0.22,
-              n_energy_fraction=0.504, oc_energy_fraction=0.0, salp_periphery_fraction=0.496,
+              n_energy_fraction=0.88, oc_energy_fraction=0.0, salp_periphery_fraction=0.496,
               io_energy_pj_per_bit=11.3)
 TIMING = dict(nRAS=39, nRP=16, nRC=55, nBL=4, nREFI=9364, nRFC=433, nFAW=26)
 TCK = 0.833
@@ -69,7 +69,7 @@ def test_pud_categories_and_k_scaling_by_hand():
     assert dynamic_p == pytest.approx(8 * 1.44 * E * (1 + 0.496 + 0.504 * 4), rel=1e-12)
     assert dynamic_u == pytest.approx(8 * 1.44 * E * (1 + 4), rel=1e-12)
     p, _ = oracle.recompute(synthetic({"N": {"1": 2}, "ACT_PUD_S_OC": {"1": 1}}, oc_energy_fraction=0.1))
-    assert p["pud_n"] == pytest.approx(8 * 2 * 0.504 * E, rel=1e-12)
+    assert p["pud_n"] == pytest.approx(8 * 2 * 0.88 * E, rel=1e-12)
     assert p["pud_sense"] == pytest.approx(8 * (E_ACT + 0.1 * E), rel=1e-12)
 
 

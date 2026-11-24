@@ -150,7 +150,7 @@ class PuDEnergy : public IControllerPlugin, public Implementation {
     // -1 = channel_width / dq of the active organization (8 for DDR4 x8).
     RAMULATOR_PARSE_PARAM(m_chips_cfg, int, "chips").default_val(-1);
     RAMULATOR_PARSE_PARAM(m_wordline_increment, double, "wordline_increment").default_val(0.22);
-    RAMULATOR_PARSE_PARAM(m_n_fraction, double, "n_energy_fraction").default_val(0.504);
+    RAMULATOR_PARSE_PARAM(m_n_fraction, double, "n_energy_fraction").default_val(0.88);
     RAMULATOR_PARSE_PARAM(m_oc_fraction, double, "oc_energy_fraction").default_val(0.0);
     RAMULATOR_PARSE_PARAM(m_salp_periphery, double, "salp_periphery_fraction").default_val(0.496);
     RAMULATOR_PARSE_PARAM(m_io_pj_per_bit, double, "io_energy_pj_per_bit").default_val(11.3);
@@ -336,7 +336,7 @@ class PuDEnergy : public IControllerPlugin, public Implementation {
   std::array<double, kNumCurrents> m_val{};
   std::array<bool, kNumCurrents> m_from_config{};
   int m_chips_cfg = -1, m_chips = 0;
-  double m_wordline_increment = 0.22, m_n_fraction = 0.504, m_oc_fraction = 0.0, m_salp_periphery = 0.496,
+  double m_wordline_increment = 0.22, m_n_fraction = 0.88, m_oc_fraction = 0.0, m_salp_periphery = 0.496,
          m_io_pj_per_bit = 11.3;
 
   // Spec-derived
@@ -693,7 +693,7 @@ class PuDEnergy : public IControllerPlugin, public Implementation {
     };
     assumed("chips", m_chips, "count", false, m_chips_cfg > 0 ? "config" : "channel_width/dq");
     assumed("wordline_increment", m_wordline_increment, "fraction of E", true, "Ambit DDR3 +22% rule");
-    assumed("n_energy_fraction", m_n_fraction, "fraction of E", true, "SALP 6.3 subarray-core share");
+    assumed("n_energy_fraction", m_n_fraction, "fraction of E", true, "PRADA Fig. 9 back-calculation");
     assumed("oc_energy_fraction", m_oc_fraction, "fraction of E", true, "no source");
     assumed("salp_periphery_fraction", m_salp_periphery, "fraction", true, "SALP 6.3");
     assumed("io_energy_pj_per_bit", m_io_pj_per_bit, "pJ/bit", true, "PipeDRAM artifact, provenance unknown");

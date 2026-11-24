@@ -82,7 +82,7 @@ def reference_per_cycle(record, issued, cycles, k=1, upper=False):
     tck = record["tck_ps"] / 1000.0
     pud_e = {"ACT_PUD": 0.22 * d(record, "E"), "ACT_PUD_OC": 0.22 * d(record, "E"),
              "ACT_PUD_S": d(record, "E_ACT"), "ACT_PUD_S_OC": d(record, "E_ACT"),
-             "N": 0.504 * d(record, "E")}
+             "N": 0.88 * d(record, "E")}
     pud_t = {"ACT_PUD": "nPUD_ACT", "ACT_PUD_OC": "nPUD_ACT_OC", "ACT_PUD_S": "nPUD_ACT_S",
              "ACT_PUD_S_OC": "nPUD_ACT_S_OC", "N": "nPUD_N"}
     timings = cs.ControllerUnderTest.make_generic_ddr(make_dram()).timings
@@ -196,10 +196,11 @@ SINGLE = {
     "RowCopy 0 0 0 0 0 127 1 2 3": ("RowCopy2", 1.44),
     "MAJ3 0 0 0 0 0 127 1 2 3": ("MAJ3", 1.44),
     "MAJ5 0 0 0 0 0 127 1 2 3 4 5": ("MAJ5", 1.88),
-    "NOT 0 0 0 0 0 127 1": ("NOT", 1.504),
-    "NOT_COPY 0 0 0 0 0 127 1 2": ("NOT_COPY", 1.724),
+    "NOT 0 0 0 0 0 127 1": ("NOT", 1.88),
+    "NOT_COPY 0 0 0 0 0 127 1 2": ("NOT_COPY", 2.10),
 }
-LITERATURE_PER_CHIP = {"RowCopy1": 0.693, "MAJ3": 0.818, "MAJ5": 1.067, "NOT": 0.854}
+# Tools report §8.3 values (nJ/chip); NOT uses n_energy_fraction = 0.88 (E §2, tools §9).
+LITERATURE_PER_CHIP = {"RowCopy1": 0.693, "MAJ3": 0.818, "MAJ5": 1.067, "NOT": 1.067}
 
 
 @pytest.mark.parametrize("line", SINGLE)
