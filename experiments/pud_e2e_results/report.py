@@ -8,6 +8,7 @@ quotes them).
 """
 import argparse
 import csv
+import math
 from collections import defaultdict
 from pathlib import Path
 
@@ -39,7 +40,7 @@ def load(name):
     if not path.exists():
         return []
     with open(path, newline="") as stream:
-        rows = [{k: _num(v) for k, v in r.items()} for r in csv.DictReader(stream)]
+        rows = [{k: v if k == "key" else _num(v) for k, v in r.items()} for r in csv.DictReader(stream)]
     for r in rows:  # sweep shape labels carry the load ("llama3.1-8b-F4"); keep the W §9 name
         r["shape_label"] = r["shape"]
         r["shape"] = next((s for s in SHAPES if r["shape"].startswith(s)), r["shape"])
@@ -177,6 +178,131 @@ def t_formats(sets):
                          if r1 else "-")
         body.append(cells)
     return table(["shape"] + [f"{n}: best k=1 / best overall (us)" for n, _ in sets], body)
+
+
+def _f(v, fmt="{:.3f}"):
+    return fmt.format(v) if isinstance(v, (int, float)) else str(v if v not in (None, "") else "-")
+
+
+def t_calibration(e4, legacy):
+    """Phase-5 assumed host model vs calibrated, per (shape, load) at k = 1 and the best k."""
+    body = []
+    for s in SHAPES:
+        for load_ in ("F1", "F4", "F16"):
+            new_all = best(e4, shape=s, load=load_)
+            for k in sorted({1, new_all["k"]} if new_all else ()):
+                new, old = best(e4, shape=s, load=load_, k=k), best(legacy, shape=s, load=load_, k=k)
+                if not (new and old):
+                    continue
+                body.append([s, load_, k, f"{du(old)} {us(old['latency.ns'])}", us(old["comparison.simulated_ns"]),
+                             f"{old['comparison.speedup_vs_simulated']:.3f}",
+                             f"{du(new)} {us(new['latency.ns'])}", us(new["comparison.simulated_ns"]),
+                             f"{new['comparison.speedup_vs_simulated']:.3f}",
+                             f"{new['latency.ns'] / old['latency.ns']:.3f}",
+                             f"{old['flops_per_j.layer_with_host'] / 1e9:.2f} / "
+                             f"{old['baseline.flops_per_j.layer_with_host'] / 1e9:.2f}",
+                             f"{new['flops_per_j.layer_with_host'] / 1e9:.2f} / "
+                             f"{new['baseline.flops_per_j.layer_with_host'] / 1e9:.2f}"])
+    return table(["shape", "load", "k", "phase-5 model: best (d,u) step us", "proc us", "speedup",
+                  "calibrated: best (d,u) step us", "proc us", "speedup", "step new/old",
+                  "layer+host GFLOPS/J PuD / proc (phase-5)", "(calibrated)"], body)
+
+
+def t_kgain(e4, legacy):
+    """Best-k gain over k = 1 (step k=1 / best step over k <= 16 and k64-ideal), both host models."""
+    body = []
+    for s in SHAPES:
+        for load_ in ("F1", "F4", "F16"):
+            cells = [s, load_]
+            for rows in (legacy, e4):
+                k1 = best(rows, shape=s, load=load_, k=1)
+                bk = min((r for r in rows if r["shape"] == s and r["load"] == load_ and r["k"] <= 16),
+                         key=lambda r: r["latency.ns"], default=None)
+                cells.append(f"{k1['latency.ns'] / bk['latency.ns']:.2f}x (k={bk['k']} {du(bk)})" if k1 and bk else "-")
+            body.append(cells)
+    return table(["shape", "load", "best-k gain, phase-5 host model", "best-k gain, calibrated"], body)
+
+
+def t_host_terms(e4):
+    """Charged host time per kind at the best k = 1 points (F1)."""
+    body = []
+    for s in SHAPES:
+        r = best(e4, shape=s, load="F1", k=1)
+        if not r:
+            continue
+        g = lambda key: r.get(key) or 0.0
+        body.append([s, du(r), us(g("latency.host_ns_by_kind.dispatch")), us(g("latency.host_ns_by_kind.memory")),
+                     us(g("latency.host_ns_by_kind.accumulation")), us(g("latency.host_ns_by_kind.elementwise")),
+                     us(g("baseline.host_ns_by_kind.dispatch")), us(g("baseline.host_ns_by_kind.accumulation")),
+                     us(g("baseline.host_ns_by_kind.elementwise"))])
+    return table(["shape", "best (d,u) k=1", "PuD dispatch", "PuD weights (memory)", "PuD accumulation",
+                  "PuD softmax", "proc dispatch", "proc dot products", "proc softmax"], body)
+
+
+def t_sensitivity(rows):
+    points = []
+    for r in rows:
+        key = (r["load"], du(r), r["k"])
+        if key not in points:
+            points.append(key)
+    default = {key: next(r for r in rows if (r["load"], du(r), r["k"]) == key and r["sensitivity"] == "default")
+               for key in points}
+    tags = list(dict.fromkeys(r["sensitivity"] for r in rows))
+    body = [["default step us / speedup"] + [f"{us(default[k]['latency.ns'])} / "
+                                             f"{default[k]['comparison.speedup_vs_simulated']:.3f}" for k in points]]
+    for tag in tags[1:]:
+        cells = [tag]
+        for key in points:
+            r = next((x for x in rows if (x["load"], du(x), x["k"]) == key and x["sensitivity"] == tag), None)
+            cells.append(f"{r['latency.ns'] / default[key]['latency.ns'] - 1:+.1%} / "
+                         f"{r['comparison.speedup_vs_simulated']:.3f}" if r else "-")
+        body.append(cells)
+    return table(["parameter"] + [f"{l} k{k} {d}" for l, d, k in points], body)
+
+
+def t_gpt3_axis(rows, axis):
+    """GPT-3 GEMV at 256 instances across host_rate_scale (simulated) and recomposed best-(d,u) speedup."""
+    body = []
+    pts = sorted({(r["k"], du(r)) for r in rows})
+    for rule in ("sum", "max"):
+        for scale in (0, 0.25, 0.5, 1, 2, 4):
+            tag = f"host_rate_scale={scale},host_overlap={rule}"
+            cells = [rule, "compute 0" if scale == 0 else f"{scale}x"]
+            for k, d in pts:
+                r = next((x for x in rows if x["k"] == k and du(x) == d and x["sensitivity"] == tag), None)
+                cells.append(f"{r['comparison.speedup_vs_simulated']:.3f}" if r else "-")
+            ax = [a for a in axis if a["shape"] == "gpt3-6.7b" and a["load"] == "F16" and a["rule"] == rule
+                  and str(a["host_rate_scale"]) == ("inf" if scale == 0 else str(scale))]
+            best_k = max(ax, key=lambda a: a["speedup"]) if ax else None
+            cells.append(f"{best_k['speedup']:.3f} (k={best_k['k']} {best_k['du']})" if best_k else "-")
+            body.append(cells)
+    return table(["rule", "host rate"] + [f"k={k} {d}" for k, d in pts] + ["best over grid (recomposed)"], body)
+
+
+def t_breakeven(rows, shapes_loads=(("gpt3-6.7b", "F16"), ("llama3.1-8b", "F1"), ("llama3.1-8b", "F4"),
+                                    ("llama3.1-70b", "F1"))):
+    """Nearest break-even per (term, rule, criterion) over all E4M3 cases with k <= 16 (k64-ideal excluded)."""
+    body = []
+    for term in ("all", "accumulation", "softmax", "baseline", "dispatch"):
+        for rule in ("sum", "max"):
+            for crit in ("best_du_changes", "ratio_moves_5pct", "pud_faster_flips"):
+                cells = [term, rule, crit]
+                for side in (("slower", "faster") if term != "dispatch" else ("cheaper", "costlier")):
+                    sel = [r for r in rows if r["term"] == term and r["rule"] == rule and r["criterion"] == crit
+                           and r["side"] == side and r["value"] not in (None, "") and r["k"] <= 16]
+                    if not sel:
+                        cells.append("none")
+                        continue
+                    if term == "dispatch":
+                        hit = min(sel, key=lambda r: abs(float(r["value"]) - 15000))
+                        cells.append(f"{float(hit['value']) / 1e3:.1f} us ({hit['shape']} {hit['load']} k{hit['k']})")
+                    else:
+                        hit = min(sel, key=lambda r: abs(math.log(float(r["value"]))) if r["value"] != "inf"
+                                  else math.inf)
+                        v = "compute 0" if hit["value"] == "inf" else f"{float(hit['value']):.3g}x"
+                        cells.append(f"{v} ({hit['shape']} {hit['load']} k{hit['k']})")
+                body.append(cells)
+    return table(["term", "rule", "criterion", "nearest slower/cheaper", "nearest faster/costlier"], body)
 
 
 # ---- figures --------------------------------------------------------------------
@@ -331,8 +457,22 @@ def main(argv=None):
             ("E4M3 l3-ftz", load("grid-e4m3-l3ftz-F1"))]
     if all(s[1] for s in sets):
         print("\n## Formats (F1)\n" + t_formats(sets))
-    for name in ("validate-scaling", "validate-refresh", "sensitivity", "order-row", "grid-acc-rate",
-                 "grid-int8-F4"):
+    legacy = load("calibration-legacy")
+    if legacy:
+        print("\n## Calibration effect (phase-5 assumed host model vs calibrated)\n" + t_calibration(e4, legacy))
+        print("\n## k gain (phase-5 host model vs calibrated)\n" + t_kgain(e4, legacy))
+    print("\n## Host terms at the best k=1 points (F1)\n" + t_host_terms(e4))
+    sens = load("sensitivity")
+    if sens:
+        print("\n## Sensitivities (llama3.1-8b)\n" + t_sensitivity(sens))
+    axis = load("rate-axis")
+    g = load("gpt3-f16-axis")
+    if g:
+        print("\n## GPT-3 F16 across the host-rate axis (speedup vs processor-only)\n" + t_gpt3_axis(g, axis))
+    be = load("breakeven")
+    if be:
+        print("\n## Break-even (nearest over all E4M3 grid cases)\n" + t_breakeven(be))
+    for name in ("validate-scaling", "validate-refresh", "order-row", "grid-rate-scale", "grid-int8-F4"):
         rows = load(name)
         if rows:
             print(f"\n<!-- {name}: {len(rows)} rows -->")
