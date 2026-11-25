@@ -14,7 +14,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DATA, FIG = HERE / "data", HERE / "fig"
-SHAPES = ("gpt3-6.7b", "llama3.1-8b", "llama3.1-70b")
+SHAPES = ("gpt3-6.7b", "llama3.1-8b")
+# Excluded from the evaluation at the user's direction (2026-11-25); its rows stay in the older CSVs.
+EXCLUDED = ("llama3.1-70b",)
 KS = (1, 2, 4, 8, 16, 64)
 PARTS = (("pud", "PuD compute"), ("readback", "partial-sum readback"),
          ("host_accumulation", "host accumulation (proc.: dot products)"), ("write", "host writes"),
@@ -40,7 +42,8 @@ def load(name):
     if not path.exists():
         return []
     with open(path, newline="") as stream:
-        rows = [{k: v if k == "key" else _num(v) for k, v in r.items()} for r in csv.DictReader(stream)]
+        rows = [{k: v if k == "key" else _num(v) for k, v in r.items()} for r in csv.DictReader(stream)
+                if not str(r.get("shape", "")).startswith(EXCLUDED)]
     for r in rows:  # sweep shape labels carry the load ("llama3.1-8b-F4"); keep the W §9 name
         r["shape_label"] = r["shape"]
         r["shape"] = next((s for s in SHAPES if r["shape"].startswith(s)), r["shape"])
@@ -279,8 +282,7 @@ def t_gpt3_axis(rows, axis):
     return table(["rule", "host rate"] + [f"k={k} {d}" for k, d in pts] + ["best over grid (recomposed)"], body)
 
 
-def t_breakeven(rows, shapes_loads=(("gpt3-6.7b", "F16"), ("llama3.1-8b", "F1"), ("llama3.1-8b", "F4"),
-                                    ("llama3.1-70b", "F1"))):
+def t_breakeven(rows):
     """Nearest break-even per (term, rule, criterion) over all E4M3 cases with k <= 16 (k64-ideal excluded)."""
     body = []
     for term in ("all", "accumulation", "softmax", "baseline", "dispatch"):

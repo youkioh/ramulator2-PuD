@@ -35,7 +35,9 @@ from tools.pud_du_generator.shapes import SHAPES
 HERE = Path(__file__).resolve().parent
 DATA = HERE / "data"
 DEFAULT_OUT = Path("build/pud-e2e/p5")
-SHAPE_NAMES = ("gpt3-6.7b", "llama3.1-8b", "llama3.1-70b")
+# llama3.1-70b is excluded from the evaluation at the user's direction (2026-11-25, W §9); the
+# committed phase5-3 CSVs still contain its earlier fixed-batch rows, which the report omits.
+SHAPE_NAMES = ("gpt3-6.7b", "llama3.1-8b")
 POW2 = (1, 2, 4, 8, 16, 32, 64, 128)
 K_PAGE = (1, 2, 4, 8, 16)
 K_ALL = K_PAGE + (64,)  # 64 = ideal flag (k64-ideal)
@@ -194,6 +196,30 @@ def series_definitions():
     # Geometry before/after at fixed batch: published best points (phase-5 CSVs, 1,024 rows) re-run on r512.
     s["fixed-r512"] = [(config(n, load, du=du, k=k, rows=512), dict(load=load, check="geometry-r512"))
                        for n in CAP_SHAPES for load, du, k in FIXED_R512_POINTS]
+    # Capacity-derived batch: secondary formats and the corrected FP8 variant (d*u >= 4; d*u < 4 is never
+    # best and is the most expensive to simulate), k = 1 and k = 8 (99% of the k = 16 throughput).
+    s["cap-formats-r512"] = [
+        x for n in CAP_SHAPES for fmt, variant in (("int8", "l0"), ("fp8-e5m2", "l0"), ("fp8-e4m3", "l3-ftz"))
+        for x in _tag([c for c in grid(n, "Cap", fmt, variant, ks=(1, 8), rows=512) if c["du"][0] * c["du"][1] >= 4],
+                      load="Cap")]
+    # Capacity-derived batch: sensitivities at the best points (E4M3 L0; (4,4) is best at every k >= 4,
+    # (1,16) at k = 1, for both shapes).
+    sens = []
+    for n in CAP_SHAPES:
+        def add(tag, du, k, **kw):
+            sens.append((config(n, "Cap", du=du, k=k, rows=512, **kw), dict(load="Cap", sensitivity=tag)))
+        for k in (4, 8, 16):
+            for pen in (2, 5, 10):
+                add(f"salp_penalty={pen}", (4, 4), k, controller=dict(pud_salp_local_edge_penalty=pen))
+        for du, k in (((1, 16), 1), ((4, 4), 4), ((4, 4), 8), ((4, 4), 16)):
+            add("transposition=cpu_v2h", du, k, host=dict(transposition="cpu_v2h"))
+            add("host_overlap=max", du, k, host=dict(host_overlap="max"))
+        for du, k in (((1, 16), 1), ((4, 4), 16)):
+            for scale in (0, 0.25, 4):
+                for rule in ("sum", "max"):
+                    add(f"host_rate_scale={scale},host_overlap={rule}", du, k,
+                        host=dict(host_rate_scale=scale, host_overlap=rule))
+    s["cap-sens-r512"] = sens
     s["gpt3-f16-axis"] = [(config("gpt3-6.7b", "F16", du=du, k=k,
                                   host=dict(host_rate_scale=scale, host_overlap=rule)),
                            dict(load="F16", sensitivity=f"host_rate_scale={scale},host_overlap={rule}"))
@@ -206,7 +232,7 @@ SENSITIVITY_POINTS = [("F1", (1, 4), 1), ("F1", (1, 4), 4), ("F4", (1, 16), 1), 
 # Best (d,u) per (shape, load, k) of the calibrated E4M3 L0 grids where it differs from PHASE5_BEST
 # (from the regenerated CSVs; every other best point is unchanged).
 CALIBRATED_BEST = ([(s, "F4", (2, 1), 64) for s in SHAPE_NAMES] + [(s, "F16", (4, 8), 2) for s in SHAPE_NAMES]
-                   + [(s, "F16", (4, 2), 64) for s in ("llama3.1-8b", "llama3.1-70b")])
+                   + [(s, "F16", (4, 2), 64) for s in ("llama3.1-8b",)])
 # Published best points re-simulated on the 512-row geometry (fixed batch, before/after).
 FIXED_R512_POINTS = (("F1", (1, 4), 1), ("F1", (1, 4), 4), ("F4", (1, 16), 1), ("F4", (2, 4), 8),
                      ("F16", (1, 16), 1), ("F16", (4, 8), 2), ("F16", (4, 4), 4), ("F16", (4, 4), 16))
@@ -391,7 +417,8 @@ def main(argv=None):
     order = ("grid-e4m3-F1", "grid-e4m3-F4", "validate-scaling", "validate-refresh", "sensitivity",
              "grid-e4m3-l3ftz-F1", "grid-int8-F1", "grid-fp8-e5m2-F1", "grid-e4m3-L8192", "grid-e4m3-l3ftz-F4",
              "grid-int8-F4", "order-row", "grid-rate-scale", "grid-e4m3-F16", "calibration-legacy",
-             "gpt3-f16-axis", "cap-e4m3-r512", "cap-proc", "fixed-r512")
+             "gpt3-f16-axis", "cap-e4m3-r512", "cap-proc", "fixed-r512", "cap-formats-r512",
+             "cap-sens-r512")
     names = sorted(list(defs) + list(BASELINE_SERIES), key=lambda n: order.index(n) if n in order else len(order)) \
         if args.series == ["all"] else args.series
     names = [n for n in names if n not in args.exclude]

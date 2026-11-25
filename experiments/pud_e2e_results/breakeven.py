@@ -32,7 +32,6 @@ import csv
 import json
 import math
 from pathlib import Path
-from types import SimpleNamespace
 
 from tools.pud_du_generator import e2e, host_model
 
@@ -72,6 +71,17 @@ def overrides(term, value, fmt, rule):
     return out
 
 
+class _Adds:
+    """Picklable stand-in for ``DuLayout.host_adds`` (host_model reads only these fields)."""
+
+    def __init__(self, lay):
+        self.fmt, self.n_inst, self.G, self.L = lay.fmt, lay.n_inst, lay.G, lay.L
+        self._adds = lay.host_adds()
+
+    def host_adds(self):
+        return self._adds
+
+
 class Point:
     """One simulated PuD step: fixed (non-host) cycles + host phases recomputed on demand."""
 
@@ -80,9 +90,8 @@ class Point:
         self.tck = result["latency"]["tck_ps"]
         workload = e2e.build_workload(self.config)
         lay = workload.layout
-        adds = lay.host_adds()
         # Keep only what host_model reads from a layout (a full F16 layout is GBs).
-        self.layout = SimpleNamespace(fmt=lay.fmt, n_inst=lay.n_inst, G=lay.G, L=lay.L, host_adds=lambda: adds)
+        self.layout = _Adds(lay)
         self.ctx = e2e.host_context(workload)
         del workload, lay
         cyc = {p["label"]: p["cycles"] for p in result["phases"]}
@@ -145,7 +154,45 @@ def load_cases(root):
     return cases
 
 
+# ---- capacity-derived batch (results report §11): B differs per (d,u) --------------------
+CAP_GRID = "cap-e4m3-r512"
+
+
+def _cap_point(path):
+    result = json.loads(Path(path).read_text())
+    return Point(result), Baseline(result), result["config"]["shape_dims"]["B"]
+
+
+def load_cap_cases(root, jobs=6):
+    """{(shape, "Cap", k): [(du, Point, Baseline, B)]}: each point has its own batch and baseline."""
+    from concurrent.futures import ProcessPoolExecutor
+    index = result_index(root)
+    rows = load(CAP_GRID)
+    with ProcessPoolExecutor(jobs) as pool:
+        built = list(pool.map(_cap_point, [index[r["key"]] for r in rows]))
+    cases = {}
+    for row, (pt, base, B) in zip(rows, built):
+        cases.setdefault((row["shape"], "Cap", row["k"]), []).append(((row["d_s"], row["u_s"]), pt, base, B))
+    return cases
+
+
+def evaluate_cap(case, term, value, rule):
+    """Best (d,u) by throughput B/T; speedup vs processor-only at that point's batch."""
+    fmt = case[0][1].config["format"]
+    over = overrides(term, value, fmt, rule)
+    best = None
+    for du, pt, base, B in case:
+        t = pt.step_ns(over)
+        if best is None or B / t > best[0]:
+            best = (B / t, du, t, base, B)
+    tput, du, t, base, B = best
+    proc = base.step_ns(over)
+    return dict(du=du, step_ns=t, proc_ns=proc, speedup=proc / t, tokens_per_s=tput * 1e9, B=B)
+
+
 def evaluate(case, term, value, rule):
+    if isinstance(case, list):
+        return evaluate_cap(case, term, value, rule)
     pts, base = case
     fmt = pts[0][1].config["format"]
     over = overrides(term, value, fmt, rule)
@@ -183,7 +230,7 @@ CRITERIA = {
 def breakeven(cases):
     rows = []
     for (shape, load_, k), case in sorted(cases.items()):
-        fmt = case[0][0][1].config["format"]
+        fmt = (case[0][1] if isinstance(case, list) else case[0][0][1]).config["format"]
         for rule in RULES:
             for term in TERMS:
                 axis = DISPATCH_NS if term == "dispatch" else FACTORS
@@ -223,7 +270,8 @@ def rate_axis(cases):
                 e = evaluate(case, "all", s, rule)
                 rows.append(dict(shape=shape, load=load_, k=k, rule=rule, host_rate_scale="inf" if s == INF else s,
                                  du=f"({e['du'][0]},{e['du'][1]})", step_ns=e["step_ns"], proc_ns=e["proc_ns"],
-                                 speedup=e["speedup"]))
+                                 speedup=e["speedup"], **({"B": e["B"], "tokens_per_s": e["tokens_per_s"]}
+                                                          if "B" in e else {})))
     return rows
 
 
@@ -259,6 +307,29 @@ def validation(root):
     return rows
 
 
+def validation_cap(root):
+    """Recomposed (from the default cap run) vs re-simulated, for the cap-sens host runs."""
+    index = result_index(root)
+    defaults = {(r["shape_label"], r["d_s"], r["u_s"], r["k"]): r["key"] for r in load(CAP_GRID)}
+    base_params = host_model.host_params()
+    rows = []
+    for row in load("cap-sens-r512"):
+        ref = defaults.get((row["shape_label"], row["d_s"], row["u_s"], row["k"]))
+        sim = json.loads(index[row["key"]].read_text())
+        cfg = sim["config"]
+        over = {n: v for n, v in cfg["host"].items() if v != base_params[n]}
+        if not ref or "controller" in cfg or not over or "transposition" in over:
+            continue
+        default = json.loads(index[ref].read_text())
+        p, b = Point(default), Baseline(default)
+        t, tb = p.step_ns(over), b.step_ns(over)
+        st, sb = sim["latency"]["ns"], sim["baselines"]["simulated"]["latency"]["ns"]
+        rows.append(dict(series="cap-sens-r512", tag=row.get("sensitivity"), shape=row["shape_label"],
+                         du=f"({row['d_s']},{row['u_s']})", k=row["k"], recomposed_ns=t, simulated_ns=st,
+                         error=t / st - 1, proc_recomposed_ns=tb, proc_simulated_ns=sb, proc_error=tb / sb - 1))
+    return rows
+
+
 def _write(name, rows):
     if not rows:
         return
@@ -273,7 +344,18 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--out", type=Path, default=DEFAULT_OUT)
     p.add_argument("--skip-validation", action="store_true")
+    p.add_argument("--cap", action="store_true",
+                   help="capacity-derived batch (cap-e4m3-r512): breakeven-cap.csv, rate-axis-cap.csv, "
+                        "breakeven-cap-validation.csv")
+    p.add_argument("--jobs", type=int, default=6)
     args = p.parse_args(argv)
+    if args.cap:
+        cases = load_cap_cases(args.out, args.jobs)
+        _write("rate-axis-cap.csv", rate_axis(cases))
+        _write("breakeven-cap.csv", breakeven(cases))
+        if not args.skip_validation:
+            _write("breakeven-cap-validation.csv", validation_cap(args.out))
+        return 0
     cases = load_cases(args.out)
     _write("rate-axis.csv", rate_axis(cases))
     _write("breakeven.csv", breakeven(cases))

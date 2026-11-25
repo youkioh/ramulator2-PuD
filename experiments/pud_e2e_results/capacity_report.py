@@ -15,7 +15,7 @@ from tools.pud_du_generator.layout import LayoutError
 
 from .report import COLORS, DATA, FIG, INK, MUTED, _save, _setup, _style, load, table, us
 
-SHAPES = ("gpt3-6.7b", "llama3.1-8b", "llama3.1-70b")
+SHAPES = ("gpt3-6.7b", "llama3.1-8b")  # llama3.1-70b excluded (user, 2026-11-25)
 POW2 = (1, 2, 4, 8, 16, 32, 64, 128)
 FMT = "fp8-e4m3"
 # Geometry / packing variants of the capacity table: (label, capacity() keyword arguments).
@@ -27,7 +27,7 @@ VARIANTS = (
     ("r512-split-private", dict(rows_per_subarray=512, split=True, policy="private-io")),
     ("4Gb-r512-split-shared", dict(rows_per_subarray=512, split=True, rows_per_bank=32768)),
 )
-PUBLISHED = {"gpt3-6.7b": (4, 16, 64), "llama3.1-8b": (16, 64, 256), "llama3.1-70b": (16, 64, 256)}
+PUBLISHED = {"gpt3-6.7b": (4, 16, 64), "llama3.1-8b": (16, 64, 256)}
 
 
 def capacity_rows():
@@ -95,36 +95,31 @@ def t_capacity(rows, shape):
                     f"{r['layout_efficiency']:.3f}",
                     " / ".join(f"{r[f'cells.{k}']:.3f}" for k in ("replicas", "partial_sums", "workspace",
                                                                   "unusable")),
-                    r["B_max_weights_reserved"], alt["r512-combined-shared"], alt["r1024-combined-shared"],
+                    alt["r512-combined-shared"], alt["r1024-combined-shared"],
                     alt["r1024-column"], alt["r512-split-private"], alt["4Gb-r512-split-shared"]])
     proc = next(r for r in rows if r["shape"] == shape and r["variant"] == "processor-only")
     proc4 = next(r for r in rows if r["shape"] == shape and r["variant"] == "processor-only-4Gb")
     out.append(["processor-only (horizontal)", "-", "-", proc["n_inst_max"], proc["B_max"],
-                f"{proc['layout_efficiency']:.3f}", "0 / 0 / 0 / 0", proc["B_max_weights_reserved"],
+                f"{proc['layout_efficiency']:.3f}", "0 / 0 / 0 / 0",
                 "-", "-", "-", "-", proc4["B_max"]])
     return table(["(d,u)", "rows/kind (512)", "bands/subarray", "n_inst/channel", "B_max (8 ch)",
-                  "K/V payload share", "replicas / PS / workspace / unusable", "B_max, weights in DIMMs",
-                  "512 combined", "1024 combined (shared-io)", "1024 as implemented (column)",
+                  "K/V payload share", "replicas / PS / workspace / unusable", "512 combined", "1024 combined (shared-io)", "1024 as implemented (column)",
                   "512 private-io", "4Gb x8 (512 x 64)"], out)
 
 
 def t_capacity_compact(rows):
-    """gpt3-6.7b and llama3.1-70b B_max per (d,u) (r512 default), with the as-implemented layout."""
+    """gpt3-6.7b B_max per (d,u) (r512 default) beside the layout as implemented."""
     out = []
     for r in rows:
-        if r["shape"] != "llama3.1-8b" or r["variant"] != "r512-split-shared" or not r["row_budget_ok"]:
+        if r["shape"] != "gpt3-6.7b" or r["variant"] != "r512-split-shared" or not r["row_budget_ok"]:
             continue
         d, u = r["d"], r["u"]
-        g, h = _cap(rows, "gpt3-6.7b", "r512-split-shared", d, u), _cap(rows, "llama3.1-70b", "r512-split-shared", d, u)
-        out.append([f"({d},{u})", g["B_max"], g["B_max_weights_reserved"], h["B_max"], f"{h['layout_efficiency']:.3f}",
-                    _cap(rows, "gpt3-6.7b", "r1024-column", d, u)["B_max"],
-                    _cap(rows, "llama3.1-70b", "r1024-column", d, u)["B_max"]])
-    p = {s: next(r for r in rows if r["shape"] == s and r["variant"] == "processor-only") for s in SHAPES}
-    out.append(["processor-only", p["gpt3-6.7b"]["B_max"], p["gpt3-6.7b"]["B_max_weights_reserved"],
-                p["llama3.1-70b"]["B_max"], f"{p['llama3.1-70b']['layout_efficiency']:.3f}", "-", "-"])
-    return table(["(d,u)", "gpt3-6.7b B_max", "gpt3 B_max, weights in DIMMs", "llama3.1-70b B_max (KV only)",
-                  "70b K/V payload share", "gpt3 as implemented (1024, column)",
-                  "70b as implemented (1024, column)"], out)
+        out.append([f"({d},{u})", r["n_inst_max"], r["B_max"], f"{r['layout_efficiency']:.3f}",
+                    _cap(rows, "gpt3-6.7b", "r1024-column", d, u)["B_max"]])
+    p = next(r for r in rows if r["shape"] == "gpt3-6.7b" and r["variant"] == "processor-only")
+    out.append(["processor-only", p["n_inst_max"], p["B_max"], f"{p['layout_efficiency']:.3f}", "-"])
+    return table(["(d,u)", "n_inst/channel", "B_max (8 ch)", "K/V payload share", "as implemented (1024, column)"],
+                 out)
 
 
 def t_published(rows):
@@ -249,7 +244,7 @@ def main():
     rows = write_capacity_csv()
     for shape in SHAPES:
         print(f"\n## Capacity, {shape} (E4M3 L0, all layers resident)\n" + t_capacity(rows, shape))
-    print("\n## Capacity, gpt3-6.7b and llama3.1-70b (compact)\n" + t_capacity_compact(rows))
+    print("\n## Capacity, gpt3-6.7b (compact)\n" + t_capacity_compact(rows))
     print("\n## Published fixed-batch points under capacity\n" + t_published(rows))
     if not (DATA / "cap-e4m3-r512.csv").exists():
         return 0
