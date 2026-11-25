@@ -15,6 +15,9 @@ BLP,count:sense,,n/a,16,183.25,252.35,0.274
 BLP,count:sense_k,,n/a,16,183.25,252.35,0.274
 BLP,count:all,,n/a,16,71.52,252.35,0.717
 BLP,count:all_k,,n/a,16,71.52,252.35,0.717
+BLP,count:token-vpp,,n/a,16,71.53,252.35,0.717
+BLP,count:token-array,,n/a,16,124.0,252.35,0.509
+BLP,count:token-array-primary,,n/a,16,124.0,252.35,0.509
 SALP,tFAW-envelope,1380.1,primary,4,70.32,281.27,0.75
 SALP,tFAW-envelope,1380.1,linear,4,70.32,281.27,0.75
 SALP,tFAW-envelope,1380.1,sense-shared,4,70.32,281.27,0.75
@@ -31,3 +34,6 @@ SALP,count:sense,,n/a,16,281.27,281.27,0.0
 SALP,count:sense_k,,n/a,16,181.65,281.27,0.354
 SALP,count:all,,n/a,16,281.27,281.27,0.0
 SALP,count:all_k,,n/a,16,71.55,281.27,0.746
+SALP,count:token-vpp,,n/a,16,71.55,281.27,0.746
+SALP,count:token-array,,n/a,16,125.33,281.27,0.554
+SALP,count:token-array-primary,,n/a,16,199.95,281.27,0.289

@@ -21,6 +21,7 @@ class LPDDR6(Component):
     pud_subarray_set_ideal = Param(bool, default=False)
     pud_salp_local_edge_penalty = Param(int, default=0)
     pud_activation_window = Param(str, default='exempt')
+    pud_activation_weights = Param(str, default='1,1,1,1,0,0')
     write_completion_delay = Param(bool, default=False)
     wck_sync_mode = Param(str, default='need_sync')
     scheduler = Child("scheduler")

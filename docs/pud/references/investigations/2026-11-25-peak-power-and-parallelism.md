@@ -905,3 +905,525 @@ Command counts:
   - Or restrict the plugin's 0.496 sharing to `ACT_PUD_S*` and add an
     `n`/`pre` sharing parameter defaulting to 0.
   - The latter changes E §4 and needs user approval.
+
+---
+
+# Third pass (2026-11-25): the activation-rate mechanism, PRADA tested against it, HBM, and what should constrain PuD
+
+Labels used in this pass:
+- **[S]** a primary source states it (document, page).
+- **[D]** derived here; the arithmetic is shown.
+- **[U]** unknown or not obtained.
+- **[M]** measured in our simulator.
+
+Patents are primary sources for what their authors (DRAM designers) state.
+They are not specifications.
+
+## Third-pass direct answers
+
+- **Mechanism (§9).**
+  - Circuit: an ACT raises a row's wordlines and fires all 8,192 sense
+    amplifiers of the page.
+  - Rails: VPP for the wordline, via an on-die pump/generator behind DDR4's
+    2.5 V pin; the regulated array supply for sensing and restore.
+  - Failure: generators and reservoirs are sized for a bounded rate. Faster
+    activation droops VPP (weak access, incomplete restore) and the array
+    supply (slow or failed sensing).
+  - Timing parameter: tRRD/tFAW expose that bound. Gillingham US9236095:
+    "the tFAW restriction limits the current drive requirements on the
+    internal Vpp generator". tFAW scales with page size, i.e. with bitlines
+    per ACT.
+  - Datasheet cross-check [D]: about 647 pC VDD and 62 pC VPP per ACT
+    (from IDD7), versus 156–708 pC first-principles sensing charge.
+- **PRADA (§10).** Its premise is unsupported for 2D DDR4.
+  - The data path draws no VPP and is not what tFAW scales with.
+  - Every PuD primitive draws 1–5 VPP and 1.2–2.2 array ACT-equivalents
+    (`x k`).
+  - Supportable part: total chip power per ACT is lower without column/I/O
+    current. In 3D stacks, column current can bind IR drop first.
+  - Settle it by measuring the external DDR4 VPP pin during multi-Bank PuD
+    above the tFAW rate.
+- **HBM (§11).**
+  - Rails VDDC/VDDQ/VPP.
+  - JEDEC defines only IDD0/IDD4R/IDD4W loops (no IDD7 reported).
+  - tRRD/tFAW apply per pseudo-channel.
+  - Ayna has no VPP, peak or window terms.
+  - In 3D, IR drop from column current binds first (Shevgoor). HBM-PIM keeps
+    baseline timing.
+  - VPP/IPP numbers and the JEDEC text are not public.
+- **Recommended constraint (§12).** A per-rail ACT-equivalent token budget,
+  prototyped as an opt-in. Under the VPP rail (reference):
+  - BLP: −72% (71.5 vs 252).
+  - SALP: −75% (71.6 vs 281).
+
+  Under the array rail:
+  - BLP: −51% (124).
+  - SALP: −55% (125).
+
+## 9. Why DRAM limits the activation rate: the mechanism
+
+### 9.1 The causal chain
+
+1. **Circuit.** An ACTIVATE does two things.
+   - It drives one row's wordlines to a boosted level (VPP). The structure is
+     hierarchical: master wordline, then driver, then sub-wordlines in each
+     mat.
+   - It fires every sense amplifier of that row. That is 8,192 for a DDR4 x8
+     1 KB page [S Micron datasheet, page size].
+2. **Rail.** The two halves draw from different supplies.
+   - The wordline charge comes from the **VPP** supply. On DDR4 this is an
+     external 2.5 V pin feeding on-die circuits. On DDR3 and earlier it was
+     an on-die charge pump fed from VDD.
+   - The sensing/restore charge comes from the **array supply** (Vbl/VCORE),
+     regulated from VDD.
+   - Both sources have finite current, a finite on-die reservoir and
+     response time, and sit behind pads, package and on-chip grid resistance.
+3. **Failure.** Too many activations in a short time cause droop.
+   - VPP droop gives a weaker access transistor: slower activation and
+     incomplete restore of the cell.
+   - Array-supply droop gives slower, less sensitive sensing and incomplete
+     restore/precharge within the timing. Errors follow.
+4. **Timing parameter.**
+   - The vendor sizes the generators for a bounded activation rate, and JEDEC
+     exposes that bound as **tRRD** (spacing) and **tFAW** (at most 4 per
+     rolling window).
+   - Refresh can exceed that rate only because the vendor staggers its
+     internal activations inside tRFC, within the same power design.
+
+Sources for each link follow.
+
+### 9.2 Evidence per link
+
+**Circuit and rails**
+- Vogelsang (MICRO'10, p.4) [S]: "four main voltage domains: wordlines are
+  boosted above Vdd (Vpp domain) … Vbl … Vint … regulated from the external
+  voltage Vdd; … Vdd … supplies … the charge pumps and generators". Plate and
+  well bias draw "very little current".
+- Vogelsang p.2 [S]: "The center stripe contains … voltage regulators and
+  pumps of the power system".
+- Ha (Stanford PhD 2018, printed p.42) [S]: VCORE supplies the bitline sense
+  amplifiers and VPP the wordlines.
+- Ha printed p.48 [S]: "IDD4 is a column operation and there should be no
+  additional power consumed on the VPP power supply other than the wordline
+  leakage."
+- SiMRA (DSN'24, p.3 fn.1) [S]: VPP is "used exclusively to assert a
+  wordline during a DRAM row activation".
+- JESD79-4 p.6 [S]: VPP is the "DRAM Activating Power Supply".
+
+**Finite capacity**
+- VPP pump efficiency is low.
+  - Etron US7277315B2 [S]: efficiency = (2·VDD − VPP)/VPP; examples "40%",
+    "25%".
+  - Nanya US7764569B2 [S]: a worked example at "30%".
+  - Ha App. B [S]: "EFF= 33.3% # trippler charge pump".
+- Why DDR4 moved VPP off-chip.
+  - Intel US9355688B2 [S]: DDR4 "addresses decreasing charge pump
+    inefficiency by setting a somewhat higher input voltage … standardized
+    2.5 V … even with the input voltage standardized at 2.5 V, the charge
+    pumps are inefficient". So an on-die pump still sits behind the 2.5 V pin.
+  - Teledyne LeCroy "Tuning DDR4" slide 15 [S]: "Separate Vpp voltage rail
+    … Reduces voltage draw & die space".
+- Reservoir and droop. Proebsting, US6373753B1 [S] (1990s device; 4.0 V
+  VPP):
+  - "the capacitance of the VPP node to VSS may be about 400 pF";
+  - "The charge removed from VPP … may be about 20 pC … one active memory
+    cycle will reduce the VPP voltage by about 50 mV";
+  - "VPP may still 'wander' in voltage slightly depending on the frequency
+    and interval between various cycles".
+- Pump response. Nanya US20090257272A1 [S]: "a response time between the
+  detector and the charge pump will be significant".
+- Array regulator. Keeth/Bunker (Micron) US6710630B2 [S]:
+  - "the voltage regulator's stability can in large part be dependant upon
+    the amount of decoupling capacitance available";
+  - the VPP pump load roughly doubles when twice the rows fire: "6.5
+    milliamps … in an 8 K refresh mode … over 12.8 milliamps … in a 4 K
+    refresh mode".
+
+**Failure modes**
+- Sensing current.
+  - Mitsubishi US4916671A [S]: "Since all sense amplifiers … are activated at
+    the same time, a current … shows a peak value … this drop of the supply
+    voltage causes the sensitivity of the sense amplifier to deteriorate."
+  - Rambus US20040062120A1 [S]: "current spikes can reduce the internal
+    supply voltage and cause failure in circuits on the same die … With
+    multiple banks simultaneously doing a row sense, the current spike effect
+    can be additive".
+- Low VPP. Yaglikci et al. (DSN'22) [S]:
+  - "a lower VPP creates a weaker channel in the access transistor";
+  - tRCDmin rises from 11.6 to 13.6 ns as VPP falls from 2.5 to 1.7 V;
+  - the cell voltage saturates 4.1 / 11.0 / 18.1% lower at VPP 1.9 / 1.8 /
+    1.7 V;
+  - tRAS exceeds nominal below 2.0 V.
+- Low array voltage. Voltron (SIGMETRICS'17, p.7) [S]: "As Varray decreases,
+  the sense amplifier needs more time to latch in the data … restoration
+  latency (tRAS) and the precharge latency (tRP) increase". Below Vmin, errors
+  occur because operations "cannot fully complete within the time interval
+  specified".
+
+**Timing parameters**
+- Gillingham (Mosaid/Conversant), US9236095B2, LPDDR2 context [S]. This is
+  the most explicit statement: "the tFAW restriction limits the current drive
+  requirements on the internal Vpp generator, and perhaps other internal
+  voltage generators as well, by forcing the user to activate a maximum of
+  four banks in the rolling tFAW window. This restriction allows a size of
+  the Vpp generator to be reduced from that required for unrestricted bank
+  activation, thereby saving die area and cost."
+- Shevgoor (MICRO'13, p.6) [S]: in 2D DRAM "charge pump violations typically
+  happen before IR-drop violations … timing constraints (tFAW, tRRD) in 2D
+  DRAM chips refer to the rate at which Activates can be performed". Pumps
+  handle "at most 4 simultaneous activates".
+- Newton §III-D [S]: reducing tFAW needs a stronger LDO and pump driver, at
+  higher die area.
+- D. Wang (UMD PhD 2005, printed p.69) [S]: tRRD and tFAW each "Limits peak
+  current profile". Printed p.104 adds a thermal purpose: to "avoid the
+  addition of heat removal mechanisms".
+- Chang et al. (HPCA'14 §4.3.3) [S]: "Because an ACTIVATE draws a lot of
+  current, DRAM standards define two timing parameters … so that ACTIVATEs do
+  not over-stress the power delivery network".
+- Not every author attributes tRRD to power alone. Vogelsang p.2 [S]
+  attributes part of tRRD to command/address decode.
+- JESD79-4 and the Micron datasheet give no rationale [S].
+
+### 9.3 Charge per ACT: first principles vs the datasheet (8Gb x8 DDR4-2400 Rev H)
+
+- **Array (sensing) charge [D].** Each of the 8,192 sense amplifiers pulls
+  one bitline from VBLP (half the array voltage) up to the array voltage:
+  `Q_array ≈ 8192 · C_BL · V_array/2`.
+  - Ha's LPDDR4 numbers (C_BL 40 fF, VCORE 0.95 V [S, App. B]): 156 pC.
+  - Voltron/Vogelsang 55 nm (C_BL 144 fF [S, p.23]; 1.2 V [U for DDR4]):
+    708 pC.
+  - Cell restore adds `C_cell/C_BL` ≈ 0.17–0.25 of that (10/40 fF Ha;
+    24/144 fF Voltron; PRADA's C_BL = 4·C_C).
+- **VPP (wordline) charge [D].**
+  - Per-mat wordline capacitance (Ha [S]): SWL 0.03 + FX 0.06 + MWL 0.08 pF
+    = 0.17 pF.
+  - 8,192 bits / 512 bitlines per mat = 16 mats, so 2.7 pF.
+  - Times a wordline level of 2.5–3.0 V, that is 6.8–8.2 pC at the
+    wordline.
+  - Through an internal pump of 33–50% efficiency [S above], 14–25 pC drawn
+    from the VPP pin.
+  - Proebsting's older device: 20 pC per cycle [S].
+- **Datasheet, VDD [D].**
+  - From IDD0: `E/VDD = 0.568 nJ / 1.2 V = 473 pC` per ACT+PRE above
+    standby.
+  - From IDD7 (at nFAW 26 > 4·nRRD the pattern runs at 4 ACT per tFAW,
+    with one RDA, i.e. BL8 = 4 CK, per ACT): read duty = 4·4/26 = 0.615 of
+    the IDD4R stream. ACT current = IDD7 − IDD3N − 0.615·(IDD4R − IDD3N)
+    = 228 − 47 − 61.5 = 119.5 mA. Per ACT: 119.5 mA · 21.66/4 ns =
+    **647 pC**.
+  - The first-principles array charge (156–708 pC) brackets both. The
+    sensing charge is the bulk of the ACT's VDD charge, through the array
+    regulator.
+- **Datasheet, VPP [D].**
+  - From IDD7: (IPP7 − IPP3N) · 5.415 ns = (16 − 4.5) mA · 5.415 ns =
+    **62 pC per ACT** (0.16 nJ at 2.5 V).
+  - From IDD0 the difference IPP0 − IPP3N = 3 − 4.5 mA is negative. This is
+    an artefact of datasheet maxima, and the reason the plugin clamps the
+    VPP term to 0.
+  - 62 pC vs 14–25 pC first-principles: same order. The datasheet maximum
+    also includes decoders, pump overhead and margins.
+- **Which rail binds 4 ACT/tFAW.**
+  - The sources name the VPP generator explicitly (Gillingham, for tFAW;
+    Shevgoor, for 2D).
+  - They name sensing current for supply droop and refresh staggering
+    (Mitsubishi, Rambus, Mukundan, Ha).
+  - No source ranks the two for DDR4 [U]. Both scale with the number of
+    bitlines activated (§9.4).
+- **Averages vs instants.**
+  - All IDD/IPP values are "time-averaged currents" (Micron p.312) [S].
+  - VAMPIRE p.7 [S]: current-measuring equipment reads averages "every
+    hundreds of microseconds … whereas DRAM commands take on the order of
+    tens of nanoseconds".
+  - The short-term limit is encoded only by tRRD/tFAW.
+  - Illustration with Proebsting's numbers [D, cross-era]: 50 mV per ACT
+    without pump recovery. Three back-to-back ACTs exceed DDR4's ±120 mV VPP
+    AC-noise allowance (Micron Table 78) [S].
+
+### 9.4 What tRRD_S / tRRD_L / tFAW protect; page size; refresh
+
+- **Page-size dependence** [S Micron Table 161, DDR4-2400]:
+  - tFAW = 13 / 21 / 30 ns for ½ / 1 / 2 KB pages;
+  - tRRD_S = 3.3 / 3.3 / 5.3 ns.
+  - D. Wang printed p.103 [S]: ACT current "depends on the number of bits in
+    a row that are activated in parallel".
+  - Wang printed p.105 [S]: "with the larger row size, each row activation
+    on the … x16 configuration draws more current … the data sheet requires
+    that the row activations must be spaced farther apart".
+  - So tFAW scales with bitlines (and wordline length) per ACT. That is the
+    sensing and wordline charge, not the data path: the data path is
+    32/64 bits per burst whatever the page size.
+- **tRRD_S vs tRRD_L.**
+  - No power source distinguishes them [U].
+  - Bank groups exist for column interleaving (Mukundan p.2) [S].
+  - Vogelsang attributes tRRD partly to command decode [S].
+- **Refresh.**
+  - Mukundan (IBM, ISCA'13 §4) [S]: "Activating a large number of pages
+    simultaneously generates more sensing current than the internal regulator
+    or the power delivery network can sustain. Therefore, refresh pages are
+    internally divided into subgroups … 256 pages … into 32 subgroups …
+    staggered every 10 ns", with `tRFC = (N−1)·tSTAG + tRC_refresh`.
+  - Hynix US7263021B2 [S]: "piled refresh … bank 0 to bank 3 are firstly
+    activated and, then, bank 4 to bank 7 … after … tRRD".
+  - Ha printed p.81 [S]: tRFC "is set to avoid instantaneous drop in power
+    supply voltage, especially VDD".
+  - Bhati [S]: auto-refresh exceeds tFAW "since … power surge are exactly
+    known and optimized for AR".
+  - So refresh is not an exception to the power limit. It is vendor-sequenced
+    activation sized to the same supplies.
+  - Our part refreshes 128 rows per tRFC = 350 ns [D, §1.1].
+
+## 10. PRADA's claim tested against the mechanism
+
+### 10.1 Per-command ACT-equivalents per rail [D]
+
+One conventional ACT+PRE = 1 on each rail. Per subarray (multiply by `k`
+for a lockstep `k`-set: each subarray has its own wordline drivers and sense
+amplifiers, PAGE §4.1 [S]). Ranges in brackets.
+
+| Command | VPP (wordline charge) | array (sense/restore charge) | VBLP (precharge generator) | basis |
+| --- | --- | --- | --- | --- |
+| conventional ACT+PRE | 1 | 1 | ≈0 (equalization shorts BL/BLB) | definition |
+| `ACT_PUD_OC` (first row of MAJ, before sensing) | 1 | 0.2 [0.14–0.25] (restore of its cell, at the later sense) | 0 | one raised wordline; extra cell on the bitline: `γ/(1+γ)`, `γ = C_C/C_BL` = 0.17–0.25 |
+| `ACT_PUD` (extra row: MAJ middle, or RowCopy destination) | 1 | 0.2 [0.14–0.25] | 0 | same |
+| `ACT_PUD_S` (raise + sense) | 1 | 1 | 0 | one row sensed |
+| `ACT_PUD_S_OC` | 1 | 1 + offset cancellation [U] | 0 | OC energy has no source |
+| `N` (separate BL/BLB precharge, charge share, re-sense) | 0 (WL stays high, PRADA Fig. 8 [S]) | ≈1 [0.85–1.0; data-skewed ≤ 1.9] | balanced ≈0; skewed 0.45–1.25 | tools report §9.3 Route B |
+| terminal `PREpb` | 0 on VPP; lowering every raised WL loads the negative-WL supply [U for DDR4] | 0 | ≈0 (balanced) | — |
+
+Primitives at `k = 1` (VPP / array):
+
+| Primitive | VPP | array |
+| --- | ---: | ---: |
+| RowCopy, n destinations | 1+n | 1+0.2n |
+| RowCopy, 1 destination | 2 | 1.2 |
+| MAJ3 | 3 | 1.4 |
+| MAJ5 | 5 | 1.8 |
+| NOT | 1 | ≈2.0 |
+| NOT_COPY | 2 | ≈2.2 |
+
+- The array column for MAJ (1.4 / 1.8) reproduces Ambit's +22% per raised
+  wordline (0.2 per extra cell), from bitline physics.
+- A `k`-command multiplies both columns by `k`.
+- A DDR4 TRA raises three wordlines in one command; PRADA's sequence raises
+  them in successive commands. Either way the VPP charge is three
+  wordlines'.
+
+Measured in our trace [M], 16 Banks, `k = 1`:
+- Up to 26 `ACT_PUD*` and 16 sensing ACTs in one 26-CK window (§2.2).
+- That is **6.5x the VPP budget** of a conventional rank (4 ACT/tFAW).
+- On the array rail it is about 4–5x (16 senses plus the 0.2-weighted
+  rows).
+
+### 10.2 Is there a reading under which PuD stresses the supplies less?
+
+PRADA's argument: tRRD/tFAW budget the RD/WR data path, so ACTs without
+RD/WR are free.
+
+- **What RD/WR draw (8Gb x8 Rev H) [D].**
+  - Column/data-path current at full bus rate: `IDD4R − IDD3N = 147 − 47 =
+    100 mA` on VDD, plus VDDQ I/O (not in IDD). That is comparable in
+    magnitude to the activation current at the tFAW rate (≈ 87–119 mA, §9.3).
+  - The VPP difference in IDD4R is zero (IPP0 applies to IDD4R; Ha: no VPP
+    load from column operations) [S].
+  - **The data path does not draw from the VPP rail at all.** It draws from
+    the periphery/global I/O VDD and VDDQ circuits, not from the array supply
+    that sensing loads.
+- **Supportable parts of PRADA's statement:**
+  - A PuD window without RD/WR has no column or I/O current, so the chip's
+    *total* VDD+VDDQ power for a given ACT count is lower than in IDD7 or a
+    transfer phase. Our model agrees: the PuD-phase peak at 16 Banks is
+    2.68 W, below the transfer phase's 4.3 W (§2.1).
+  - In 3D stacks, column current can bind IR drop first (Shevgoor §4.4, §11).
+- **Not supportable:**
+  - That tRRD/tFAW exist because of the data path in 2D DRAM. The design
+    sources tie tFAW to the VPP generator and sensing current. tFAW scales
+    with page size (bitlines sensed), not with burst width. JEDEC applies it
+    to ACT commands whether or not any RD/WR follows.
+  - That PuD activations are "free" of it. Every PuD primitive draws 1–5
+    VPP ACT-equivalents and 1.2–2.2 array ACT-equivalents (`x k` for a
+    `k`-set), on exactly the rails the window protects. Multi-wordline
+    operations *raise* the VPP load per primitive.
+- **PRADA's only source** ([27], §5) gives no measurement and keeps a reduced
+  tRRD (§5.2–5.3).
+- **What would settle it.** DDR4's VPP is an external pin, so it can be
+  measured.
+  - Measure the VPP pin current and voltage transient (shunt +
+    oscilloscope) and the error rate under VPP underscaling.
+  - Run PuD sequences in 1, 2, 4, 8, 16 Banks with activation rates above 4
+    per tFAW, on real chips (DRAM Bender / SoftMC class).
+  - Alternatively, a vendor statement of the VPP generator and array
+    regulator capacity.
+
+### 10.3 What real-chip PuD studies observed [S]
+
+- **SiMRA** (DSN'24):
+  - Activates 2–32 rows simultaneously.
+  - VPP underscaling from 2.5 to 2.1 V lowers success by at most 0.41%.
+  - 32-row average power is 21.19% below REF, from one module.
+  - This is average power, one Bank, no multi-Bank rate above tFAW.
+  - VAMPIRE explains why such averages cannot show ns-scale droop.
+- **FCDRAM:** no power or supply analysis.
+- **ComputeDRAM:** supply sweep 1.2–1.6 V with vendor-dependent effects; no
+  power-limit analysis.
+- **HiRA:** counts its activations toward tFAW "within the power budget of a
+  DRAM rank".
+- **pLUTo:** "The achievable degree of subarray-level parallelism is limited
+  by the tFAW … This constraint protects against the deterioration of the
+  DRAM reference voltage".
+- **Summary:** none tested concurrent multi-Bank PuD above the tFAW rate. None
+  measured instantaneous current. The question is open on silicon.
+
+## 11. HBM (and GDDR/LPDDR for contrast)
+
+**Rails:**
+- HBM2: "three power supply rails, VDDC, VDDQ, and VPP" [S, Ayna arXiv
+  2610.14244 §4.1, quoting JESD235D]. VPP is "Pumped supply rail (high
+  voltage used for row/wordline activation)".
+- HBM2E: VDDC = VDDQ = 1.2 V [S, Samsung Hot Chips 32 poster].
+- HBM3: core 1.1 V, I/O 0.4 V signalling [S, Synopsys bulletin].
+- HBM3E: VDD 1.067–1.177 V [S via Ayna §6.2].
+- Not obtained [U]: VPP and VDDQL values for HBM3; JEDEC JESD235/238 text
+  (403); SK hynix HBM3 JSSC (paywalled); Samsung/SK hynix HBM2 datasheets.
+
+**IDD loops:**
+- JESD235 specifies "IDD0, IDD4R, and IDD4W current measurement loops" [S
+  via Ayna §4.2].
+- No IDD7-like bank-interleave loop is reported [U whether one exists].
+- Measured HBM2 (36 chips, VDDC+VDDQ only, VPP not measured): IDD0
+  309.7 mA per stack at 1200 MT/s.
+- A read draws more current "than any other tested operation including
+  refresh (by 3.1×)".
+- An engineered pattern exceeds the highest JEDEC loop by 23.6% [S, Ayna].
+
+**Activation windows:**
+- JESD235A §3.2.1 [S, excerpt]: "Array timings are calculated individually
+  for each Pseudo channel".
+- Asifuzzaman (ICCAD'21) [S]: tFAW "does not apply to ACT commands
+  targeting different pseudo channels".
+- This repo's HBM3 preset (`python/ramulator/dram/hbm3.py:246`) has
+  nRRDS 4, nRRDL 5, nFAW 24 at tCK 625 ps (2.5 / 3.125 / 15 ns), per
+  pseudo-channel. It has no per-value citation.
+- `hbm3_pud.py` adds no PuD activation-window edges.
+- `docs/pud/references/hbm3-pud-modeling-reference.md:372–376` records them
+  as "uncalibrated PuD omissions, not HBM3 exemptions".
+- The opt-in `pud_activation_window` seam requires Rank and BankGroup levels,
+  so it rejects HBM standards. It is a DDR4 experiment.
+
+**Upstream Ayna** (CMU-SAFARI ramulator2 `upstream/main` c6c7a5d,
+`python/ramulator/power/ayna.py:16–37`, `src/ramulator/power/hbm/*`) [S]:
+- Per-pseudo-channel HBM2 currents at 1200 MT/s: IDD0 28.5, IDD2N 11.8,
+  IDD3N 12.4–14.3, IDD4R 202.8, IDD4W 137.4, IDD5B 66.3 mA.
+- HBM3 uses HBM3E-extrapolated values.
+- **No VPP/IPP, no peak or window, no stack-level limit, no thermal term.**
+
+**3D-stack binding constraint** (Shevgoor MICRO'13; HMC-like, DDR3
+parameters) [S]:
+- "IR-drop is much more severe in 3D stacks and IR-drop violations are
+  encountered before charge pump depletions … Column Rd/Wr instantaneous
+  current (IDD4R/IDD4W) is 3x the instantaneous current for Activates (IDD0).
+  As a result, the focus must shift from Activates to Column Rd/Wr."
+- IR drop worsens up the stack and away from the central TSV strip.
+- Their rules count "2 Activates … [as] one Column Read".
+- Ayna p.10 attributes edge-bank read variation to TSV-stripe IR drop.
+- SK hynix ISSCC'20 abstract cites "3D-accumulation of IR drop" [S].
+- Consequence for PuD in HBM [D]:
+  - The data-path part of PRADA's argument has more weight in HBM than in
+    2D DDR4, because column current binds the PDN.
+  - Activations still load per-die pumps ("4 simultaneous activates" per
+    die) and count in the same IR budget (2 ACT ≈ 1 RD).
+  - PuD removes RD/WR but multiplies ACTs. Whether the net is lower is
+    unknown without HBM VPP/IR data [U].
+- Thermal: Micron HBM3E TOPER up to 105 °C [S]; refresh doubling above
+  85 °C only from snippets [U].
+
+**HBM-PIM:**
+- "Maintain the same … timing parameters as baseline" (Hot Chips 33
+  slide 8) [S].
+- All-Bank mode works "by one command (i.e., ACT, WR, RD, PRE)" (ISCA'23
+  tutorial p.11) [S].
+- PIM sits on the bottom four dies (TechInsights, secondary) [S]. These are
+  Shevgoor's IR-favourable dies; that link is my observation.
+- "+5.4% power" [S].
+- How all-Bank ACT is reconciled with tFAW is in closed papers [U].
+
+**Contrast:**
+- GDDR6 (Samsung K4Z80325BC datasheet §7.6) [S]: activates are limited "in
+  a rolling window to ensure that the instantaneous current supplying
+  capability of the devices is not exceeded … No more than 4 banks may be
+  activated in a rolling tFAW window". This is the clearest vendor wording
+  found, and it is an activation-current rationale.
+  - The same datasheet: tFAW max(16 ns, 8 tCK); IDD7 1390–1679 mA vs IDD0
+    404–452 mA; IPP7 27–35 vs IPP0 14–15 mA.
+- GDDR7 activation window: no public text [U]. The repo has no nFAW and
+  says so (`gddr7-pud-modeling-reference.md:649`).
+- LPDDR5 tFAW 20 ns: repo citation only [U].
+
+## 12. What should constrain PuD in the simulator
+
+Candidate models, simplest to most physical. Limits are given for BLP
+(Banks at `k = 1`; unconstrained 16 Banks = 252 subarray-prim/µs) and SALP
+(`k` at 1 Bank; unconstrained `k = 16` = 281) separately [M,
+`data/limits-separate.csv`].
+
+| Model | Basis | BLP limit (throughput, loss) | SALP limit (throughput, loss) | Defensibility |
+| --- | --- | --- | --- | --- |
+| (i) none (PRADA) | [27]'s uncited assertion | 16 Banks: 252 (0%) | `k = 16`: 281 (0%) | contradicted by §9–10 |
+| (ii-a) count: 1 per sensing ACT | JEDEC on sensing only | 183 (−27%) | 281 (0%) | ignores extra wordlines and `k` |
+| (ii-b) count: sensing ACT = `k` | as above, per subarray | 183 (−27%) | 182 (−35%) | ignores extra wordlines |
+| (ii-c) count: every `ACT_PUD*` once | JEDEC per wordline | 71.5 (−72%) | 281 (0%) | ignores `k` |
+| (ii-d) count: every `ACT_PUD*` x `k` | JEDEC per wordline per subarray | 71.5 (−72%) | 71.6 (−75%) | = VPP token |
+| **(iii) VPP-rail token** (`token-vpp`: weights 1,1,1,1,0,0 x `k`) | Gillingham / Shevgoor: tFAW sizes the VPP generator; 1 wordline = 1 ACT-eq (§10.1) | **71.5 (−72%)** | **71.6 (−75%)** | most direct source; per-wordline equivalence Derived |
+| **(iii) array-rail token** (`token-array`: 0.2,0.2,1,1,1,0 x `k`) | sensing-current sources; §10.1 weights | **124 (−51%)** | **125 (−55%)** | Derived weights; no source ranks rails |
+| (iii) array token, primary `k` scaling (`token-array-primary`) | as above with the 0.496 sharing | 124 (−51%) | 200 (−29%) | relies on the §8 misapplication |
+| (iv-a) tFAW envelope, report only | datasheet averages | 4 Banks: 70.3 (−72%) | `k ≤ 4`: 70.3 (−75%) | envelope, not a limit |
+| (iv-b) IDD7 envelope, report only, primary rule | datasheet averages | 8 Banks: 140 (−45%) | `k ≤ 16`: 281 (0%) | envelope, not a limit |
+| (iv-b) IDD7 envelope, report only, linear rule | datasheet averages | 8 Banks: 140 (−45%) | `k ≤ 8`: 140.6 (−50%) | envelope, not a limit |
+
+How the token budget is calibrated:
+- The conventional worst case (4 ACT+PRE per tFAW, also the IDD7 rate)
+  exactly fills 4 tokens per rail.
+- A PuD command spends its ACT-equivalents.
+- Physical scaling is `x k`.
+- Under both rails the budget, not the degree, binds: BLP and SALP saturate
+  at the same subarray-activation rate.
+- Mixed operating points, stated separately: the best grid point equals the
+  SALP figure (VPP 71.6 at 1x16; array 125 at 1x16).
+
+Prototype (opt-in, defaults byte-identical) [M]:
+- `pud_activation_window = token | token_primary` with
+  `pud_activation_weights` (six ACT-equivalents: `ACT_PUD, ACT_PUD_OC,
+  ACT_PUD_S, ACT_PUD_S_OC, N, terminal PRE`).
+- It uses the same four-per-nFAW ledger as conventional ACTs.
+- No nRRD is applied to PuD commands in token modes.
+- Tests: `tests/unit_tests/test_pud_activation_window.py`, 17 tests.
+- Re-simulated e2e traces (`k` = 1, 4, 16) are byte-identical. All
+  count-mode grid rows are unchanged by the refactor.
+
+**Recommendation (not a decision; default unchanged):**
+- Evaluate PuD under **(iii) with both rails**:
+  - VPP token as the reference constraint, since it has the most direct
+    source;
+  - array token as the less restrictive bound.
+- Report (i) as PRADA's assumption, i.e. an upper bound requiring vendor
+  validation.
+- Keep (iv) as context.
+- Under the reference constraint, PuD is capped at **4 raised wordlines per
+  21.66 ns per rank**, whether the wordlines come from Banks or from `k`:
+  - BLP: −72% vs 16 free Banks.
+  - SALP: −75% vs `k = 16`.
+  - The F16 `k` gains and the PuD-faster GEMV result do not survive this
+    cap (§2.5, §7.4).
+
+Suggested paper wording:
+
+> "Commodity DRAM sizes its wordline (VPP) generator and array supply for at
+> most four row activations per tFAW window; tFAW scales with page size and
+> exists independently of column accesses (refs: Gillingham US9236095,
+> Shevgoor MICRO'13, Wang 2005, Micron DDR4 datasheet). PuD operations draw
+> from the same supplies: each primitive raises 1–5 wordlines and senses
+> 1–2 times per subarray, k times for a k-subarray command. PRADA's
+> exemption rests on an unmeasured assertion of its ref. [27], which itself
+> keeps tRRD. We therefore charge PuD commands in ACT-equivalents against
+> the tFAW budget (VPP-rail model; array-rail model as sensitivity) and
+> report the unconstrained case as an upper bound that would require vendor
+> validation of the VPP generator and array regulator."

@@ -46,7 +46,7 @@ def separate(rows, caps=CAPS_MW):
                 out.append(dict(axis=axis, limit=limit, cap_mw=round(cap, 1), k_rule=rule, max_degree=d,
                                 throughput=round(t, 2), unconstrained_throughput=round(free, 2),
                                 loss=round(1 - t / free, 3)))
-        for mode in ("sense", "sense_k", "all", "all_k"):
+        for mode in ("sense", "sense_k", "all", "all_k", "token-vpp", "token-array", "token-array-primary"):
             r = pick(rows, mode, *point(16))
             out.append(dict(axis=axis, limit=f"count:{mode}", cap_mw="", k_rule="n/a", max_degree=16,
                             throughput=round(thr(r), 2), unconstrained_throughput=round(free, 2),

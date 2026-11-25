@@ -11,6 +11,8 @@ The controller configuration is the e2e one (``simulation_config``) with
 NoRefresh (refresh-free PuD steady state), plus PuDEnergy and
 CmdTraceRecorder. ``activation_window`` selects the opt-in controller
 parameter ``pud_activation_window`` (default ``exempt``: unchanged model).
+``TOKEN_PRESETS`` name per-rail charge-token budgets (report §11): each PuD
+command is charged its derived ACT-equivalents on one supply rail, x k.
 
   python -m experiments.pud_peak_power.synth --banks 1 2 4 8 16 --k 1 --csv out.csv
 """
@@ -31,6 +33,13 @@ PROGRAM = HERE / "program.txt"
 HEADER = ("PUD_TRACE 3\nPROFILE MIMDRAM-DDR4_8Gb_x8 modeled placement profile v1\n"
           "BANK_LEVELS Channel Rank BankGroup Bank\nBANK_SIZES 1 1 4 4\n")
 WINDOWS = {"tFAW": 26, "tRC": 55, "1us": 1201}
+# (mode, weights ACT_PUD, ACT_PUD_OC, ACT_PUD_S, ACT_PUD_S_OC, N, terminal PRE) in
+# ACT-equivalents of one rail; derivation in the report §10 (Derived, not sourced values).
+TOKEN_PRESETS = {
+    "token-vpp": ("token", "1,1,1,1,0,0"),            # one raised wordline per subarray = 1
+    "token-array": ("token", "0.2,0.2,1,1,1,0"),      # sensing/re-sense = 1, extra restored cell = 0.2
+    "token-array-primary": ("token_primary", "0.2,0.2,1,1,1,0"),
+}
 ACT_CMDS = ("ACT_PUD", "ACT_PUD_OC", "ACT_PUD_S", "ACT_PUD_S_OC")
 SENSE_CMDS = ("ACT_PUD_S", "ACT_PUD_S_OC")
 
@@ -61,7 +70,11 @@ def run_one(out, banks, k, reps, activation_window="exempt", refresh=False):
     out.mkdir(parents=True, exist_ok=True)
     trace = out / "trace.pud"
     write_trace(trace, banks, k, reps)
-    ctrl_params = {} if activation_window == "exempt" else dict(pud_activation_window=activation_window)
+    if activation_window in TOKEN_PRESETS:
+        mode, weights = TOKEN_PRESETS[activation_window]
+        ctrl_params = dict(pud_activation_window=mode, pud_activation_weights=weights)
+    else:
+        ctrl_params = {} if activation_window == "exempt" else dict(pud_activation_window=activation_window)
     frontend, memory, tick_ps = simulation_config(
         trace, argparse.Namespace(ideal_salp=False), refresh=refresh, energy_path=out / "energy.json",
         command_trace_path=out / "commands.csv", controller_params=ctrl_params)

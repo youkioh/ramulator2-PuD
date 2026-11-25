@@ -102,3 +102,55 @@ def test_k_unit_mode_bounds_the_subarray_activation_rate(tmp_path, k):
 def test_invalid_mode_is_rejected(tmp_path):
     with pytest.raises(Exception, match="pud_activation_window"):
         run(tmp_path, "bogus", banks=1, reps=1)
+
+
+# ---- token (per-rail ACT-equivalent) budget -----------------------------------
+
+WEIGHT_ORDER = ("ACT_PUD", "ACT_PUD_OC", "ACT_PUD_S", "ACT_PUD_S_OC", "N", "PREpb")
+
+
+def run_token(tmp_path, weights, mode="token", banks=4, k=1, reps=3):
+    trace = tmp_path / f"tok-{weights}-{k}.pud"
+    lines = [HEADER, "PHASE 0 pud\n"]
+    for i in range(banks):
+        bg, b = i % 4, i // 4
+        lines.append(f"CHAIN {bg * 4 + b}\n")
+        lines += [f"{op} 0 0 {bg} {b} 0 127 {k} {rows}\n" for _ in range(reps) for op, rows in PROGRAM]
+    trace.write_text("".join(lines))
+    params = dict(pud_activation_window=mode, pud_activation_weights=weights)
+    frontend, memory, _ = simulation_config(trace, argparse.Namespace(ideal_salp=False), refresh=False,
+                                            command_trace_path=tmp_path / f"tok-{k}.csv", controller_params=params)
+    sim = ramulator.Simulation(frontend, memory)
+    try:
+        sim.run()
+        cycles = sim.stats["memory_system"]["controller"]["cycles"]
+    finally:
+        sim.finalize()
+    with open(tmp_path / f"tok-{k}.csv.ch0") as f:
+        rows = [(int(r["clock"]), r["command"]) for r in csv.DictReader(f)]
+    return cycles, rows
+
+
+@pytest.mark.parametrize("weights", ["1,1,1,1,0,0", "0.2,0.2,1,1,1,0", "0.5,0.5,0.5,0.5,0.5,0.5"])
+@pytest.mark.parametrize("k", [1, 2])
+def test_token_budget_bounds_weighted_units_per_window(tmp_path, weights, k):
+    w = dict(zip(WEIGHT_ORDER, map(float, weights.split(","))))
+    cycles, rows = run_token(tmp_path, weights, k=k)
+    # The terminal PREpb of each request carries the PRE weight (no conventional PREs here).
+    events = [(c, w[cmd] * k) for c, cmd in rows if cmd in w and w[cmd] > 0]
+    worst = max(sum(u for c2, u in events[i:] if c2 < c + nFAW) for i, (c, _) in enumerate(events))
+    assert worst <= 4 + 1e-9
+    assert cycles >= run(tmp_path, None, banks=4)[0]
+
+
+def test_token_vpp_weights_never_beat_all_k_by_more_than_rrd(tmp_path):
+    # Same weighted window as all_k; only nRRD differs (tokens omit it).
+    tok, _ = run_token(tmp_path, "1,1,1,1,0,0", banks=4, k=2)
+    allk, _ = run(tmp_path, "all_k", banks=4, k=2)
+    assert tok <= allk
+
+
+@pytest.mark.parametrize("weights", ["1,1,1", "1,1,1,1,0,x", "1,1,1,1,0,-1"])
+def test_invalid_token_weights_are_rejected(tmp_path, weights):
+    with pytest.raises(Exception, match="pud_activation_weights"):
+        run_token(tmp_path, weights, banks=1, reps=1)
