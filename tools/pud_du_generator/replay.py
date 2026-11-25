@@ -203,15 +203,17 @@ class PhysicalMemory:
         poison = random.Random(seed)
         one = layout.arith["one"]
         self.rows = {}
+        kinds = ("score", "context") if layout.split else ("score",)
         for rs in layout.row_sets:
-            for sub in range(rs.s0, rs.s0 + rs.k):
+            for sub in (s for kind in kinds for s in range(rs.s0 + layout.kind_offset(kind),
+                                                            rs.s0 + layout.kind_offset(kind) + rs.k)):
                 rows = {r: poison.getrandbits(self.lanes) for r in range(layout.rows_used)}
                 for name, row in layout.constant_rows.items():
                     rows[row] = self.mask if name == one else 0
                 self.rows[rs.flat_bank, sub] = rows
 
-    def _segments(self, betas):
-        """Split global bitlines into (flat Bank, subarray) -> (positions, rho)."""
+    def _segments(self, betas, kind):
+        """Split global bitlines into (flat Bank, subarray of ``kind``) -> (positions, rho)."""
         g, lay = self.layout.geometry, self.layout
         r, local = np.divmod(betas, lay.k * g["row_bits"])
         sub, rho = np.divmod(local, g["row_bits"])
@@ -219,7 +221,7 @@ class PhysicalMemory:
         for key in sorted(set(zip(r.tolist(), sub.tolist()))):
             sel = np.nonzero((r == key[0]) & (sub == key[1]))[0]
             rs = lay.row_sets[key[0]]
-            out[rs.flat_bank, rs.s0 + key[1]] = (sel, rho[sel])
+            out[rs.flat_bank, rs.s0 + lay.kind_offset(kind) + key[1]] = (sel, rho[sel])
         return out
 
     def _word(self, rho, bits):
@@ -227,19 +229,19 @@ class PhysicalMemory:
         plane[rho] = bits
         return int.from_bytes(np.packbits(plane, bitorder="little").tobytes(), "little")
 
-    def write(self, first_row, betas, values):
-        """Write bytes ``values`` (one per beta) into one slot (8 bit rows)."""
+    def write(self, first_row, betas, values, kind="score"):
+        """Write bytes ``values`` (one per beta) into one slot (8 bit rows) of ``kind``'s subarrays."""
         values = np.asarray(values, dtype=np.uint8)
-        for key, (sel, rho) in self._segments(betas).items():
+        for key, (sel, rho) in self._segments(betas, kind).items():
             rows = self.rows[key]
             region = self._word(rho, 1)
             for bit in range(self.layout.bits):
                 word = self._word(rho, (values[sel] >> bit) & 1)
                 rows[first_row + bit] = (rows[first_row + bit] & ~region) | word
 
-    def read(self, first_row, betas):
+    def read(self, first_row, betas, kind="score"):
         out = np.zeros(len(betas), dtype=np.uint8)
-        for key, (sel, rho) in self._segments(betas).items():
+        for key, (sel, rho) in self._segments(betas, kind).items():
             rows = self.rows[key]
             for bit in range(self.layout.bits):
                 plane = np.unpackbits(np.frombuffer(
@@ -266,7 +268,9 @@ def execute_pud_phase(memory, layout, program):
     rows_per = layout.geometry["rows_per_subarray"]
     template = _template(rows_per)
     depth = len(layout.geometry["bank_levels"])
+    offset = layout.kind_offset(program.kind)
     for rs in layout.row_sets:
+        s0 = rs.s0 + offset
         requests = program.requests(layout, rs)
         for operation in program.operations:
             primitives = []
@@ -277,13 +281,13 @@ def execute_pud_phase(memory, layout, program):
                 if (context != rs.context or first_mat != 0 or
                         last_mat != layout.geometry["logical_mats"] - 1 or k != rs.k):
                     raise AssertionError("request is not a full-row request of its row-set")
-                local = tuple(row - rs.s0 * rows_per for row in bank_rows)
+                local = tuple(row - s0 * rows_per for row in bank_rows)
                 if any(not 0 <= row < rows_per for row in local):
                     raise AssertionError("request row outside the first subarray of the set")
                 primitives.append(LoweredPrimitive(_TRACE_TO_PRIMITIVE.get(opcode, opcode),
                                                    local, (), index, "d/u replay"))
             lowered = replace(template, primitives=tuple(primitives))
-            for sub in range(rs.s0, rs.s0 + rs.k):
+            for sub in range(s0, s0 + rs.k):
                 key = (rs.flat_bank, sub)
                 memory.rows[key] = execute_physical(lowered, memory.rows[key], memory.lanes)
 
@@ -325,14 +329,15 @@ def replay_step(layout, workload, tensors, seed=0):
                     _, c = layout.context_column(cols)
                     keep = c * layout.d_c + slot % layout.d_c != L - 1
                 memory.write(first + layout.bits * slot,
-                             inst * layout.columns_per_instance + cols[keep], values[keep])
+                             inst * layout.columns_per_instance + cols[keep], values[keep],
+                             layout.region_kind(region))
     # wr_kv_append: token L-1 through its transfer groups.
     for operand, region in (("k_append", "score_vector"), ("v_append", "context_vector")):
         for group in layout.transfer_groups(operand):
             local_cols = group.betas - group.instance * layout.columns_per_instance
             for name, slot in group.slots:
                 values = _vector_values(layout, name, slot, local_cols, tensors, group.instance)
-                memory.write(layout.slot_row(name, slot), group.betas, values)
+                memory.write(layout.slot_row(name, slot), group.betas, values, layout.region_kind(name))
 
     def run_kind(kind, inputs):
         """inputs[inst, g, element] in the run format; returns PS[inst, g, m, chunk]."""
@@ -348,7 +353,7 @@ def replay_step(layout, workload, tensors, seed=0):
                 _, c = split(group.betas - group.instance * layout.columns_per_instance)
                 for name, i in group.slots:
                     memory.write(layout.slot_row(name, i), group.betas,
-                                 inputs[group.instance, g, c * d + i])
+                                 inputs[group.instance, g, c * d + i], kind)
             before = {key: [rows[r] for r in protected] for key, rows in memory.rows.items()}
             execute_pud_phase(memory, layout, program)
             if any([rows[r] for r in protected] != before[key] for key, rows in memory.rows.items()):
@@ -356,7 +361,7 @@ def replay_step(layout, workload, tensors, seed=0):
             for group in layout.transfer_groups(f"{kind}_ps"):
                 t, c = split(group.betas - group.instance * layout.columns_per_instance)
                 for name, j in group.slots:
-                    out[group.instance, g, t * u + j, c] = memory.read(layout.slot_row(name, j), group.betas)
+                    out[group.instance, g, t * u + j, c] = memory.read(layout.slot_row(name, j), group.betas, kind)
         return out
 
     score_ps = run_kind("score", tensors["Q"])

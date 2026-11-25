@@ -17,6 +17,13 @@ Examples:
   python -m experiments.pud_e2e_attention --shape llama3.1-8b --du 4,8 8,4 2,8 --k 1 2 4 \\
       --arith-variant l3-ftz --baseline simulated --jobs 4 --csv build/pud-e2e/sweep.csv
   python -m experiments.pud_e2e_attention --shape llama3.1-8b --k 1 --list-candidates
+  python -m experiments.pud_e2e_attention --shape llama3.1-8b --du 4,4 --k 4 --batch capacity
+
+Geometry (W §10a): ``--rows-per-subarray 512`` (default; r512 profile, Score and
+Context in separate subarrays) or ``1024`` (v1 profile, the phase-5 results).
+``--batch capacity`` sets B to the capacity-derived B_max(shape, d, u) with all
+layers resident (``tools.pud_du_generator.capacity``); every run reports its
+capacity check (``capacity`` in result.json, ``capacity.*`` CSV columns).
 """
 import argparse
 from concurrent.futures import ProcessPoolExecutor
@@ -26,7 +33,7 @@ import json
 from pathlib import Path
 import sys
 
-from tools.pud_du_generator import e2e
+from tools.pud_du_generator import capacity, e2e
 from tools.pud_du_generator.host_model import HOST_DEFAULTS
 from tools.pud_du_generator.layout import FORMATS, TRANSFER_GRANULARITIES, TRANSFER_ORDERS, LayoutError
 from tools.pud_du_generator.shapes import SHAPES
@@ -75,6 +82,12 @@ def parser():
     p.add_argument("--L", type=int, help="scaled-down context length")
     p.add_argument("--G", type=int, help="scaled-down queries per KV head")
     p.add_argument("--n-inst", type=int, help="scaled-down instances per channel")
+    p.add_argument("--rows-per-subarray", type=int, choices=(512, 1024), default=512)
+    p.add_argument("--batch", help="batch B: an integer, or 'capacity' for B_max(shape, d, u) (default: W §9)")
+    p.add_argument("--layers-resident", type=int, help="layers resident for the capacity check (default: all)")
+    p.add_argument("--reserved-fraction", type=float, default=0.0,
+                   help="fraction of every DIMM reserved for non-KV data [A] (default 0)")
+    p.add_argument("--packing", choices=capacity.POLICIES, default=capacity.DEFAULT_POLICY)
     p.add_argument("--host-param", type=_assign, action="append", default=[], metavar="NAME=VALUE",
                    help="host-model parameter: " + ", ".join(HOST_DEFAULTS))
     p.add_argument("--energy-param", type=_assign, action="append", default=[], metavar="NAME=VALUE",
@@ -91,17 +104,45 @@ def parser():
     return p
 
 
+def _capacity_options(args):
+    opts = {}
+    if args.layers_resident is not None:
+        opts["layers"] = args.layers_resident
+    if args.reserved_fraction:
+        opts["reserved_fraction"] = args.reserved_fraction
+    if args.packing != capacity.DEFAULT_POLICY:
+        opts["policy"] = args.packing
+    return opts
+
+
+def _shape(args, du):
+    """W §9 shape name, or a shape dict at the requested batch (label ``<shape>-B<B>``)."""
+    if args.batch is None:
+        return args.shape
+    if args.batch == "capacity":
+        B = capacity.capacity_batch(args.shape, args.format, du, rows_per_subarray=args.rows_per_subarray,
+                                    layers=args.layers_resident, reserved_fraction=args.reserved_fraction,
+                                    policy=args.packing, arith_variant=args.arith_variant,
+                                    optimized_add=not args.no_optimized_add)
+        if B < 1:
+            raise LayoutError("no batch fits the DRAM at this (d,u)")
+    else:
+        B = int(args.batch)
+    return dict(SHAPES[args.shape], B=B, name=f"{args.shape}-B{B}")
+
+
 def _configs(args):
     for du, k in itertools.product(args.du, args.k):
         try:
             config = e2e.make_config(
-                args.shape, args.format, du, k, arith_variant=args.arith_variant,
+                _shape(args, du), args.format, du, k, arith_variant=args.arith_variant,
                 optimized_add=not args.no_optimized_add, ideal_salp=args.ideal_salp,
                 transfer_granularity=args.transfer_granularity, refresh=not args.no_refresh,
                 L=args.L, G=args.G, n_inst=args.n_inst, host=dict(args.host_param),
                 energy=dict(args.energy_param), trace_window_ck=args.trace_window_ck,
                 transfer_order=args.transfer_order,
-                controller=dict(pud_salp_local_edge_penalty=args.salp_penalty))
+                controller=dict(pud_salp_local_edge_penalty=args.salp_penalty),
+                capacity=_capacity_options(args), rows_per_subarray=args.rows_per_subarray)
             e2e.build_workload(config)
         except LayoutError as error:
             yield du, k, None, str(error)
@@ -126,6 +167,9 @@ def summary_line(result):
             f"core {result['throughput']['core_flops_per_s_system'] / 1e9:.2f} GFLOPS(sys) "
             f"FLOPS/J core {result['flops_per_j']['core']:.3g} layer+host {result['flops_per_j']['layer_with_host']:.3g}"
             + (f" speedup vs proc-only(sim) {cmp['speedup_vs_simulated']:.3f}" if "speedup_vs_simulated" in cmp else "")
+            + (f" capacity: B={c['shape_dims']['B']} <= B_max {result['capacity']['B_max']}"
+               f" ({'feasible' if result['capacity']['feasible'] else 'INFEASIBLE'})"
+               if result.get("capacity") else "")
             + (" [cached]" if result.get("cached") else "")
             + f" -> {result['directory']}")
 
@@ -137,7 +181,8 @@ def list_candidates(args):
             args.shape, args.format, (1, 1), k, arith_variant=args.arith_variant,
             optimized_add=not args.no_optimized_add, ideal_salp=args.ideal_salp,
             transfer_granularity=args.transfer_granularity, refresh=not args.no_refresh,
-            L=args.L, G=args.G, n_inst=args.n_inst, host=dict(args.host_param))
+            L=args.L, G=args.G, n_inst=args.n_inst, host=dict(args.host_param),
+            rows_per_subarray=args.rows_per_subarray)
         for entry in e2e.predict_candidates(template, args.out / "primitive_costs.json"):
             print(f"k={k} (d,u)=({entry['d']},{entry['u']}) rows={entry['rows']} "
                   f"row_sets={entry['row_sets']} predicted {entry['total_ns'] / 1e3:.1f} us")
@@ -159,7 +204,8 @@ def main(argv=None):
     # The processor-only baseline does not depend on (d,u,k): run it once up
     # front (shared through its own cache key), then every job reuses it.
     if jobs and args.baseline == "simulated":
-        e2e.baseline(jobs[0][0], args.out, "simulated", force=args.force)
+        for key, config in {e2e.config_key(e2e.baseline_config(j[0])): j[0] for j in jobs}.items():
+            e2e.baseline(config, args.out, "simulated", force=args.force)
     if args.jobs > 1 and len(jobs) > 1:
         with ProcessPoolExecutor(args.jobs) as pool:
             results = list(pool.map(_run, jobs))

@@ -306,3 +306,49 @@ def test_int8_small_values_equal_exact_dot_products():
     signed = lambda x: decode_table("int8")[x].astype(np.int64)
     exact = np.einsum("ngd,nld->ngl", signed(tensors["Q"]), signed(tensors["K"]))
     assert np.array_equal(out["scores"].astype(np.int64), exact)
+
+
+# ---- W §10a: 512-row profile and split Score/Context subarrays ---------------
+def test_r512_geometry_and_split_row_budget():
+    from tools.pud_du_generator.layout import du_geometry
+    g = du_geometry(512)
+    assert g["rows_per_subarray"] == 512 and g["subarrays_per_bank"] == 128
+    assert g["row_bits"] == du_geometry()["row_bits"] == 65536 and g["profile_id"].endswith("r512_v1")
+    # (4,8) needs 744 rows together: infeasible at 512 unless Score and Context are split.
+    with pytest.raises(LayoutError):
+        DuLayout("fp8-e4m3", L=2048, G=4, n_inst=16, d_s=4, u_s=8, rows_per_subarray=512)
+    lay = DuLayout("fp8-e4m3", L=2048, G=4, n_inst=16, d_s=4, u_s=8, rows_per_subarray=512, split=True)
+    # Per kind: 2 constants + 22 temporaries + 8*(4 + 32 + 8 + 2) = 392 rows.
+    assert lay.row_budget["kind_rows"] == dict(score=392, context=392) and lay.rows_used == 392
+    assert lay.regions["score_input"][0] == lay.regions["context_input"][0] == 24
+    # Row-set r: Score k-set at s0 = 2k*(r div 16), Context k-set right after it.
+    lay4 = DuLayout("fp8-e4m3", L=2048, G=4, n_inst=128, d_s=4, u_s=8, k=4, rows_per_subarray=512, split=True)
+    assert [rs.s0 for rs in lay4.row_sets[:2]] == [0, 0] and lay4.kind_offset("context") == 4
+    beta = 3 * 65536 + 5
+    assert lay4.bitline(beta)["subarray"] == 3 and lay4.bitline(beta, "context")["subarray"] == 7
+    # Same bytes and bursts as the combined layout; K appends to Score rows, V to Context rows.
+    ref = DuLayout("fp8-e4m3", L=2048, G=4, n_inst=16, d_s=4, u_s=8)
+    assert lay.transfer_bytes() == ref.transfer_bytes()
+    k_rows = {r.bank_row // 512 for g in lay.transfer_groups("k_append") for r in g.records}
+    v_rows = {r.bank_row // 512 for g in lay.transfer_groups("v_append") for r in g.records}
+    assert k_rows == {0} and v_rows == {1}
+
+
+@pytest.mark.parametrize("fmt, du, k", [("int8", (2, 2), 1), ("fp8-e4m3", (4, 2), 2), ("fp8-e4m3", (2, 4), 1)])
+def test_replay_bit_exact_r512_split(fmt, du, k):
+    lay = DuLayout(fmt, L=32, G=2, n_inst=3, d_s=du[0], u_s=du[1], k=k, rows_per_subarray=512, split=True)
+    tensors = random_tensors(lay, seed=17)
+    out = replay_step(lay, DuWorkload(lay), tensors)
+    assert _equal(out, reference_step(lay, tensors))
+    assert {sub for _, sub in out["memory"].rows} == {0, k} | set(range(k)) | set(range(k, 2 * k))
+    # Same functional result as the combined 1,024-row layout.
+    ref = DuLayout(fmt, L=32, G=2, n_inst=3, d_s=du[0], u_s=du[1], k=k)
+    assert _equal(out, replay_step(ref, DuWorkload(ref), tensors))
+
+
+def test_r512_split_requests_address_their_kind_subarrays():
+    lay = DuLayout("fp8-e4m3", L=2048, G=1, n_inst=16, d_s=2, u_s=4, k=2, rows_per_subarray=512, split=True)
+    wl = DuWorkload(lay)
+    for kind, first in (("score", 0), ("context", 2)):
+        rows = {row // 512 for req in wl.programs[kind].requests(lay, lay.row_sets[0]) for row in req[8:]}
+        assert rows == {first}

@@ -49,7 +49,7 @@ def _pud_lines(layout, phase, flat_bank, cache):
             continue
         key = (phase.program.kind, rs.s0)
         if key not in cache:
-            base = rs.s0 * rows_per
+            base = (rs.s0 + layout.kind_offset(phase.program.kind)) * rows_per
             cache[key] = [(op, " ".join(str(base + r) for r in rows))
                           for op, rows in phase.program.primitives]
         head = f"{' '.join(map(str, rs.context))} {mats} {rs.k}"

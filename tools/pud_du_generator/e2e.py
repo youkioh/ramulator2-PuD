@@ -25,6 +25,7 @@ from types import SimpleNamespace
 import ramulator
 from tools.pud_energy import oracle, prior_art
 
+from . import capacity as capacity_model
 from . import host_model, metrics
 from .layout import D_HEAD, DuLayout, LayoutError, du_geometry
 from .shapes import SHAPES, attention_core_flops, layer_flops
@@ -62,13 +63,22 @@ def shape_dims(shape):
 def make_config(shape, fmt="fp8-e4m3", du=(4, 8), k=1, *, arith_variant="l0", optimized_add=True,
                 ideal_salp=False, transfer_granularity="ideal", refresh=True, L=None, G=None,
                 n_inst=None, host=None, energy=None, trace_window_ck=TRACE_WINDOW_CK_DEFAULT,
-                transfer_order="instance", controller=None):
+                transfer_order="instance", controller=None, capacity=None, rows_per_subarray=512,
+                split=None):
     """Canonical e2e configuration (JSON-serializable; the cache key covers all of it).
 
     ``transfer_order`` and ``controller`` (``CONTROLLER_PARAMS`` overrides)
     are Phase-5 sensitivity options; they enter the configuration only when
     they differ from their defaults, so default configurations and their
-    cache keys are unchanged.
+    cache keys are unchanged. ``capacity`` (``layers``, ``policy``,
+    ``reserved_fraction``) sets the W §10a capacity check's parameters; it
+    does not change the simulation and enters only when given.
+    ``rows_per_subarray`` selects the placement profile (W §10a [U]: 512, the
+    r512 profile, by default; 1,024 = the frozen v1 profile of the phase-5
+    results) and ``split`` places Score and Context in separate subarrays
+    (default: split exactly when 512). The ``geometry`` entry is recorded only
+    when it differs from the phase-5 (1,024, combined) geometry, so phase-5
+    configurations and their cache keys are unchanged.
     """
     name, dims = shape_dims(shape)
     params = host_model.host_params(host)
@@ -93,6 +103,14 @@ def make_config(shape, fmt="fp8-e4m3", du=(4, 8), k=1, *, arith_variant="l0", op
         optional["transfer_order"] = transfer_order
     if controller:
         optional["controller"] = controller
+    split = rows_per_subarray == 512 if split is None else bool(split)
+    if (rows_per_subarray, split) != (1024, False):
+        optional["geometry"] = dict(rows_per_subarray=int(rows_per_subarray), split=split)
+    if capacity:
+        unknown = set(capacity) - {"layers", "policy", "reserved_fraction"}
+        if unknown:
+            raise KeyError(f"unknown capacity parameters {sorted(unknown)}")
+        optional["capacity"] = dict(capacity)
     return dict(
         shape=name, shape_dims=dims, sizes=sizes,
         overrides={key: v for key, v in sizes.items()
@@ -117,7 +135,10 @@ def config_key(config, extra=None):
 def run_name(config):
     d_s, u_s, d_c, u_c = config["du"]
     du = f"{d_s}x{u_s}" + ("" if (d_c, u_c) == (d_s, u_s) else f"-{d_c}x{u_c}")
-    return f"{config['shape']}-{config['format']}-{config['arith_variant']}-du{du}-k{config['k']}"
+    geo = geometry_kwargs(config)
+    tag = "" if geo == dict(rows_per_subarray=1024, split=False) else \
+        f"-r{geo['rows_per_subarray']}{'s' if geo['split'] else ''}"
+    return f"{config['shape']}-{config['format']}-{config['arith_variant']}-du{du}-k{config['k']}{tag}"
 
 
 def build_workload(config):
@@ -128,7 +149,13 @@ def build_workload(config):
         k=config["k"], ideal_salp=config["ideal_salp"],
         transfer_granularity=config["transfer_granularity"], arith_variant=config["arith_variant"],
         optimized_add=config["optimized_add"] if config["arith_variant"] != "l0" else True,
-        transfer_order=config.get("transfer_order", "instance")))
+        transfer_order=config.get("transfer_order", "instance"), **geometry_kwargs(config)))
+
+
+def geometry_kwargs(config):
+    """``DuLayout`` geometry arguments of a configuration (phase-5 default: 1,024 rows, combined)."""
+    geo = config.get("geometry") or {}
+    return dict(rows_per_subarray=geo.get("rows_per_subarray", 1024), split=geo.get("split", False))
 
 
 def _tck_ps():
@@ -476,11 +503,14 @@ def baseline_config(config):
 
     Since the calibrated host model it depends on the format (format-keyed
     dot-product and softmax rates) but not on ``(d,u)``, ``k`` or the PuD
-    arithmetic.
+    arithmetic. Nor on the PuD ``geometry`` or ``capacity`` options: the
+    baseline has no PuD request, so the grouping of a Bank's rows into
+    subarrays does not enter its timing or energy (checked by a test), and it
+    is simulated on the v1 profile.
     """
     return {k: v for k, v in config.items()
             if k not in ("du", "k", "ideal_salp", "arith_variant", "optimized_add", "transfer_granularity",
-                         "transfer_order", "controller")}
+                         "transfer_order", "controller", "geometry", "capacity")}
 
 
 def baseline(config, root, mode="simulated", force=False):
@@ -622,6 +652,7 @@ def compose(config, root, *, baseline_mode="simulated", predictor=False, force=F
                        plugin_dynamic_comparable_nj=record["totals_nj"]["dynamic_comparable"],
                        plugin_dynamic_comparable_upper_nj=record["totals_nj"]["dynamic_comparable_upper"]),
         baselines=base, comparison=_comparison(m, base),
+        capacity=capacity_model.report(config),
         system=dict(c_sys=c_sys, rule="latency = channel latency; throughput, FLOPs and power x C_sys; "
                     "FLOPS/J and per-DIMM power per channel; system peak = C_sys x DIMM peak + P_active",
                     latency_ns=m["latency"]["ns"], core_flops=flops["core"] * c_sys,
@@ -636,6 +667,24 @@ def compose(config, root, *, baseline_mode="simulated", predictor=False, force=F
         writer.writeheader()
         writer.writerow(row)
     return result
+
+
+# ---- W §10a capacity check (derived from the configuration, not simulated) ----
+CAPACITY_COLUMNS = ("policy", "layers", "reserved_fraction", "bands_per_subarray", "n_inst_max", "B_max",
+                    "instance_layers_per_dimm", "subarrays_used_fraction", "layout_efficiency", "feasible",
+                    "active_row_sets", "layer_aligned_to_k_sets")
+
+
+def capacity_columns(config):
+    """``capacity.*`` CSV columns of a configuration, plus the as-implemented (column) layout's check."""
+    rec = capacity_model.report(config)
+    if rec is None:
+        return {}
+    out = {f"capacity.{name}": rec[name] for name in CAPACITY_COLUMNS}
+    column = capacity_model.report(dict(config, capacity=dict(config.get("capacity") or {}, policy="column")))
+    out["capacity.feasible_column_layout"] = column["feasible"]
+    out["capacity.B_max_column_layout"] = column["B_max"]
+    return out
 
 
 # ---- flat CSV row ----------------------------------------------------------------
@@ -665,7 +714,8 @@ def flat_row(result):
                transfer_granularity=c["transfer_granularity"],
                transfer_order=c.get("transfer_order", "instance"),
                salp_local_edge_penalty=c.get("controller", {}).get("pud_salp_local_edge_penalty", 0),
-               refresh=c["refresh"],
+               refresh=c["refresh"], rows_per_subarray=geometry_kwargs(c)["rows_per_subarray"],
+               split=geometry_kwargs(c)["split"],
                L=c["sizes"]["L"], G=c["sizes"]["G"], n_inst=c["sizes"]["n_inst"], c_sys=c["host"]["c_sys"],
                row_set_count=result["manifest"]["row_set_count"],
                sequential_row_sets_per_bank=result["manifest"]["sequential_row_sets_per_bank"],
@@ -675,6 +725,7 @@ def flat_row(result):
         _flatten(section, result.get(section), row)
     if result.get("predictor"):
         row["predictor.total_ns"] = result["predictor"]["total_ns"]
+    row.update(capacity_columns(c))
     row["prior_art.total_nj"] = result["prior_art"]["total_nj"]
     for name, entry in result["assumptions"]["host"].items():
         row[f"host.{name}"] = entry["value"]

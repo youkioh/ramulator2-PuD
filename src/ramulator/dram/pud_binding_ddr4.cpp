@@ -62,12 +62,14 @@ class DDR4PuDBinding final : public PuDBinding {
   }
   std::shared_ptr<const PuD::LocationResolver> placement(
       const std::string& profile, const DRAMSpec& spec, const std::string& mapper) const override {
-    if (profile != "MIMDRAM_DDR4_8Gb_x8_v1" ||
+    const bool r512 = profile == "MIMDRAM_DDR4_8Gb_x8_r512_v1";
+    if ((profile != "MIMDRAM_DDR4_8Gb_x8_v1" && !r512) ||
         !spec.supports_compute_requests() || !spec.supports_movement_requests()) {
       throw std::runtime_error("Unsupported PuD placement profile or incomplete unified-substrate capability");
     }
     return std::make_shared<PuD::LocationResolver>(
-        PuD::PlacementProfile::mimdram_ddr4_8gb_x8_v1(), spec,
+        r512 ? PuD::PlacementProfile::mimdram_ddr4_8gb_x8_r512_v1()
+             : PuD::PlacementProfile::mimdram_ddr4_8gb_x8_v1(), spec,
         PuD::MappingContext{"physical", 1, "CacheLineInterleave", mapper, false, 0});
   }
 };

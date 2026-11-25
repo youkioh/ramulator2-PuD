@@ -12,6 +12,7 @@ namespace Ramulator::PuD {
 using namespace LocationDetail;
 namespace {
 constexpr auto kInitialProfileName = "MIMDRAM-DDR4_8Gb_x8 modeled placement profile v1";
+constexpr auto kDDR4R512ProfileName = "MIMDRAM-DDR4_8Gb_x8 modeled placement profile r512 v1";
 constexpr auto kGDDR7ProfileName = "MIMDRAM-GDDR7_16Gb_x8 modeled placement profile v1";
 constexpr auto kHBM3ProfileName = "MIMDRAM-HBM3_8Gb_8hi modeled placement profile v1";
 
@@ -54,6 +55,14 @@ PlacementProfile PlacementProfile::mimdram_ddr4_8gb_x8_v1() {
   p.bit_to_slot = identity(p.chips * p.mats_per_chip * p.hffs_per_mat);
   p.group_position_to_column = identity(p.cells_per_mat_row);
   p.gb_successor = initial_gb_successors(p.chips, p.mats_per_chip);
+  return p;
+}
+
+PlacementProfile PlacementProfile::mimdram_ddr4_8gb_x8_r512_v1() {
+  // v1 with 512-row subarrays (128 per Bank); every other field is identical.
+  PlacementProfile p = mimdram_ddr4_8gb_x8_v1();
+  p.name = kDDR4R512ProfileName;
+  p.rows_per_subarray = 512;
   return p;
 }
 
@@ -197,7 +206,8 @@ LocationResolver::LocationResolver(PlacementProfile p, const DRAMSpec& spec, Map
   }
   // Protect the named initial profile's accepted topology. Replacement software
   // profiles supply their own relation; numeric adjacency is not universal.
-  if (p.name == kInitialProfileName || p.name == kGDDR7ProfileName || p.name == kHBM3ProfileName) {
+  if (p.name == kInitialProfileName || p.name == kDDR4R512ProfileName || p.name == kGDDR7ProfileName ||
+      p.name == kHBM3ProfileName) {
     require(p.gb_successor == initial_gb_successors(p.chips, p.mats_per_chip),
             "initial profile requires same-chip forward GB topology without wrap");
   }

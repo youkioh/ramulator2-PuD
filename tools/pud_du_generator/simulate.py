@@ -16,7 +16,7 @@ from time import perf_counter
 import ramulator
 from tools.pud_gemv_generator.targets import target_config
 
-from .layout import DuLayout
+from .layout import DU_PROFILES, DuLayout, du_dram_config
 from .shapes import C_SYS_DEFAULT, SHAPES, n_inst_for
 from .trace import STAT_NAMES, build_manifest, write_trace
 from .workload import DuWorkload
@@ -51,8 +51,10 @@ def simulation_config(trace_path, layout, *, refresh=True, write_completion_dela
     the e2e composer admits ``pud_salp_local_edge_penalty``).
     """
     c = target_config("DDR4")
+    # W §10a: the layout's placement profile (1,024 rows/subarray: the frozen v1 profile; 512: r512).
+    rows_per_subarray = getattr(layout, "geometry", {}).get("rows_per_subarray", 1024)
     controller = dict(
-        impl="GenericDDR", dram=c["dram"].to_config(), pud_placement_profile=c["profile"],
+        impl="GenericDDR", dram=du_dram_config(rows_per_subarray), pud_placement_profile=DU_PROFILES[rows_per_subarray],
         scheduler=dict(impl="FRFCFS"), refresh_manager=dict(impl="AllBank" if refresh else "NoRefresh"),
         row_policy=dict(impl="Open"), addr_mapper=dict(impl="RoBaRaCoCh"),
         write_completion_delay=bool(write_completion_delay))

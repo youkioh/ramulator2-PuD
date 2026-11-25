@@ -15,7 +15,9 @@ Reproduce everything (about 1-2 h on 48 cores; cached runs are reused):
 
 Loads ("load" column): ``F1`` = the W §9 shape (n_inst = B*H_kv/C_sys = 16,
 L = 2048); ``Fn`` multiplies the batch B by n (n_inst x n); ``Bn`` sets the batch to
-n; ``Ln`` sets the context length to n. A larger batch keeps the full-size weight phases (they
+n; ``Ln`` sets the context length to n; ``Cap`` sets the batch to the W §10a
+capacity-derived ``B_max(shape, d, u)`` (all layers resident, ``tools.pud_du_generator.capacity``;
+the run is the fixed-batch ``B<B_max>`` configuration, so its cache entry is shared). A larger batch keeps the full-size weight phases (they
 do not depend on B) and scales the QKV input bytes and layer FLOPs with B.
 """
 import argparse
@@ -26,7 +28,7 @@ from pathlib import Path
 import sys
 import traceback
 
-from tools.pud_du_generator import e2e, host_model
+from tools.pud_du_generator import capacity, e2e, host_model
 from tools.pud_du_generator.layout import DuLayout, LayoutError
 from tools.pud_du_generator.shapes import SHAPES
 
@@ -38,6 +40,7 @@ POW2 = (1, 2, 4, 8, 16, 32, 64, 128)
 K_PAGE = (1, 2, 4, 8, 16)
 K_ALL = K_PAGE + (64,)  # 64 = ideal flag (k64-ideal)
 HEADLINE = "llama3.1-8b"
+CAP_SHAPES = ("gpt3-6.7b", "llama3.1-8b")
 # Best (d,u) per (shape, load, k) of the E4M3 L0 grids under the phase-5 assumed host model
 # (MODEL_VERSION phase5-1/2 CSVs): the "old model" side of the calibration-effect comparison.
 PHASE5_BEST = (
@@ -68,11 +71,18 @@ def shape_for(name, load):
 
 
 def config(name, load="F1", fmt="fp8-e4m3", du=(4, 8), k=1, *, variant="l0", host=None, energy=None,
-           **kw):
+           rows=1024, **kw):
+    """One sweep configuration. ``rows`` = rows per subarray: 1,024 for the phase-5 series (v1
+    profile, combined Score/Context), 512 for the W §10a series (r512 profile, split)."""
+    if load == "Cap":
+        B = capacity.capacity_batch(name, fmt, du, arith_variant=variant, rows_per_subarray=rows)
+        if B < 1:
+            raise LayoutError("no batch fits the DRAM at this (d,u)")
+        load = f"B{B}"
     label, dims = shape_for(name, load)
     shape = label if dims is None else dict(dims, name=label)
     return e2e.make_config(shape, fmt, du, k, arith_variant=variant, ideal_salp=k > 16, host=host,
-                           energy=energy, **kw)
+                           energy=energy, rows_per_subarray=rows, **kw)
 
 
 def feasible(cfg):
@@ -82,7 +92,8 @@ def feasible(cfg):
     try:
         DuLayout(cfg["format"], L=sz["L"], G=sz["G"], n_inst=sz["n_inst"], d_s=d_s, u_s=u_s, d_c=d_c,
                  u_c=u_c, k=cfg["k"], ideal_salp=cfg["ideal_salp"], arith_variant=cfg["arith_variant"],
-                 optimized_add=cfg["optimized_add"] if cfg["arith_variant"] != "l0" else True)
+                 optimized_add=cfg["optimized_add"] if cfg["arith_variant"] != "l0" else True,
+                 **e2e.geometry_kwargs(cfg))
     except LayoutError:
         return False
     return True
@@ -94,7 +105,10 @@ def grid(name, load, fmt="fp8-e4m3", variant="l0", ks=K_ALL, max_du=None, **kw):
     for d, u, k in itertools.product(POW2, POW2, ks):
         if max_du and d * u > max_du:
             continue
-        c = config(name, load, fmt, (d, u), k, variant=variant, **kw)
+        try:
+            c = config(name, load, fmt, (d, u), k, variant=variant, **kw)
+        except (LayoutError, ValueError):  # Cap: no batch fits / infeasible (d,u)
+            continue
         if feasible(c):
             out.append(c)
     return out
@@ -173,6 +187,10 @@ def series_definitions():
     s["calibration-legacy"] = [(config(n, load, du=du, k=k, host=legacy), dict(load=load, sensitivity="phase5-host"))
                                for n, load, du, k in pts]
     # GPT-3 GEMV at 256 instances across the host-rate axis, both compositions (review R8/R9).
+    # W §10a capacity-derived batch (r512 profile, Score/Context split, all layers resident):
+    # every feasible (d,u) at B = B_max(shape, d, u), k <= 16. llama3.1-70b is analysed but not
+    # simulated (its nominal weights alone exceed the 8 x 8 GiB system; results report §11).
+    s["cap-e4m3-r512"] = [x for n in CAP_SHAPES for x in _tag(grid(n, "Cap", ks=K_PAGE, rows=512), load="Cap")]
     s["gpt3-f16-axis"] = [(config("gpt3-6.7b", "F16", du=du, k=k,
                                   host=dict(host_rate_scale=scale, host_overlap=rule)),
                            dict(load="F16", sensitivity=f"host_rate_scale={scale},host_overlap={rule}"))
@@ -242,6 +260,8 @@ COLUMNS = (
     "prior_art.total_nj", "refreshes", "latency.host_ns_by_kind.dispatch", "latency.host_ns_by_kind.memory",
     "latency.host_ns_by_kind.accumulation", "latency.host_ns_by_kind.elementwise",
     "latency.host_ns_by_kind.gemv_compute", "latency.host_ns_by_kind.transpose", "latency.breakdown_ns.transpose",
+    "B", *(f"capacity.{name}" for name in e2e.CAPACITY_COLUMNS), "capacity.feasible_column_layout",
+    "capacity.B_max_column_layout",
 )
 
 
@@ -250,6 +270,7 @@ def compact_row(result, tags):
     row = dict(tags)
     for name in COLUMNS:
         row[name] = flat.get(name)
+    row["B"] = result["config"]["shape_dims"]["B"]
     row["banks_used"] = result["manifest"]["banks_used"]
     row["wr_ck_per_burst"] = _phase_ck_per_burst(result, "wr")
     row["rd_ck_per_burst"] = _phase_ck_per_burst(result, "rd")
@@ -280,6 +301,44 @@ def _run(job):
         return e2e.compose(cfg, out, baseline_mode="simulated"), None
     except Exception:  # report and continue: one failed point must not lose the sweep
         return None, traceback.format_exc()
+
+
+# Processor-only baseline at its own capacity-limited batch (horizontal KV, no layout overhead) and at
+# every capacity-derived PuD batch of cap-e4m3-r512 (W §10a, results report §11).
+BASELINE_SERIES = {"cap-proc": CAP_SHAPES}
+
+
+def baseline_series_items(name):
+    items = []
+    for shape in BASELINE_SERIES[name]:
+        own = capacity.processor_capacity(shape)["B_max"]
+        pud = sorted({c["shape_dims"]["B"] for c, _ in series_definitions()["cap-e4m3-r512"]
+                      if c["shape"].startswith(shape)})
+        for B in sorted(set(pud) | {own}):
+            items.append((config(shape, f"B{B}", rows=512), dict(load="Cap", own_capacity=B == own)))
+    return items
+
+
+def run_baseline_series(name, out, jobs):
+    out.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for cfg, tags in baseline_series_items(name):
+        b = e2e.baseline(cfg, out, "simulated")
+        sim = b["simulated"]
+        row = dict(tags, shape=cfg["shape"], B=cfg["shape_dims"]["B"], n_inst=cfg["sizes"]["n_inst"],
+                   **{"capacity.B_max_processor": capacity.processor_capacity(cfg["shape"])["B_max"]})
+        flat = {}
+        for section in ("latency", "throughput", "energy_nj", "flops_per_j", "power", "bus", "data_movement"):
+            e2e._flatten(section, sim.get(section), flat)
+        row.update({k: v for k, v in flat.items() if not k.startswith("latency.breakdown")})
+        row["analytical_ns"] = b["analytical"]["ns"]
+        rows.append({k: float(f"{v:.6g}") if isinstance(v, float) else v for k, v in row.items()})
+    fields = list(dict.fromkeys(k for r in rows for k in r))
+    with open(DATA / f"{name}.csv", "w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+    return len(rows), []
 
 
 def run_series(name, items, out, jobs):
@@ -326,17 +385,20 @@ def main(argv=None):
     order = ("grid-e4m3-F1", "grid-e4m3-F4", "validate-scaling", "validate-refresh", "sensitivity",
              "grid-e4m3-l3ftz-F1", "grid-int8-F1", "grid-fp8-e5m2-F1", "grid-e4m3-L8192", "grid-e4m3-l3ftz-F4",
              "grid-int8-F4", "order-row", "grid-rate-scale", "grid-e4m3-F16", "calibration-legacy",
-             "gpt3-f16-axis")
-    names = sorted(defs, key=lambda n: order.index(n) if n in order else len(order)) \
+             "gpt3-f16-axis", "cap-e4m3-r512", "cap-proc")
+    names = sorted(list(defs) + list(BASELINE_SERIES), key=lambda n: order.index(n) if n in order else len(order)) \
         if args.series == ["all"] else args.series
     names = [n for n in names if n not in args.exclude]
     if args.list:
         for n in names:
-            print(n, len(defs[n]))
+            print(n, len(baseline_series_items(n)) if n in BASELINE_SERIES else len(defs[n]))
         return 0
     bad = 0
     for n in names:
-        count, failures = run_series(n, defs[n], args.out, args.jobs)
+        if n in BASELINE_SERIES:
+            count, failures = run_baseline_series(n, args.out, args.jobs)
+        else:
+            count, failures = run_series(n, defs[n], args.out, args.jobs)
         print(f"{n}: {count} rows, {len(failures)} failures")
         bad += len(failures)
     return 1 if bad else 0

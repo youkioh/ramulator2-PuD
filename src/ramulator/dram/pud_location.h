@@ -143,6 +143,9 @@ struct PlacementProfile {
   bool operator==(const PlacementProfile&) const = default;
 
   static PlacementProfile mimdram_ddr4_8gb_x8_v1();
+  // Same as v1 except 512 rows/subarray (128 subarrays/Bank), the O10 deck's MAT height;
+  // used by the d/u e2e path (W §10a). v1 and its outputs are unchanged.
+  static PlacementProfile mimdram_ddr4_8gb_x8_r512_v1();
   static PlacementProfile mimdram_gddr7_16gb_x8_v1();
   static PlacementProfile mimdram_hbm3_8gb_8hi_v1();
 };

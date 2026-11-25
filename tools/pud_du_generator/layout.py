@@ -43,15 +43,36 @@ def _pow2(value):
     return type(value) is int and value > 0 and not value & (value - 1)
 
 
+# Placement profiles of the d/u path by rows per subarray (W §10a). 1,024 is the frozen DDR4
+# profile of the MIMDRAM workloads and the phase-5 e2e results; 512 (128 subarrays/Bank, the
+# O10 deck's MAT height) is the r512 profile, identical otherwise.
+DU_PROFILES = {1024: "MIMDRAM_DDR4_8Gb_x8_v1", 512: "MIMDRAM_DDR4_8Gb_x8_r512_v1"}
+
+
+def du_dram_config(rows_per_subarray=1024):
+    """DDR4_PuD_Movement 8Gb x8 configuration dict with the profile's row subdivision."""
+    from tools.pud_gemv_generator.targets import target_config
+    dram = target_config("DDR4")["dram"].to_config()
+    if rows_per_subarray != 1024:
+        dram["geometry"] = dict(dram.get("geometry", {}), rows_per_subarray=rows_per_subarray)
+    return dram
+
+
 @lru_cache(None)
-def du_geometry():
-    """DDR4 8Gb x8 one-rank geometry from the C++ placement profile."""
-    from tools.pud_gemv_generator.generator import placement_profile
-    p = placement_profile("DDR4-packed")
+def du_geometry(rows_per_subarray=1024):
+    """DDR4 8Gb x8 one-rank geometry from the C++ placement profile (1,024 or 512 rows/subarray)."""
+    if rows_per_subarray not in DU_PROFILES:
+        raise LayoutError("rows_per_subarray must be one of " + ", ".join(map(str, DU_PROFILES)))
+    if rows_per_subarray == 1024:
+        from tools.pud_gemv_generator.generator import placement_profile
+        p = placement_profile("DDR4-packed")
+    else:
+        from ramulator._ramulator import pud_placement_profile
+        p = pud_placement_profile(du_dram_config(rows_per_subarray), DU_PROFILES[rows_per_subarray], 1)
     if (p["bank_levels"] != ["Channel", "Rank", "BankGroup", "Bank"] or
             p["bank_sizes"] != [1, 1, 4, 4] or p["chips"] != 8 or p["mats_per_chip"] != 16 or
             p["cells_per_mat_row"] != 512 or p["hffs_per_mat"] != 4 or
-            p["rows_per_subarray"] != 1024 or p["rows_per_bank"] != 65536):
+            p["rows_per_subarray"] != rows_per_subarray or p["rows_per_bank"] != 65536):
         raise LayoutError("d/u layout requires the one-rank DDR4 8Gb x8 profile")
     logical_mats = p["chips"] * p["mats_per_chip"]
     row_bits = logical_mats * p["cells_per_mat_row"]
@@ -69,6 +90,7 @@ def du_geometry():
         hffs_per_mat=p["hffs_per_mat"], row_bits=row_bits, burst_bits=burst_bits,
         bursts_per_row=row_bits // burst_bits,
         group_position_to_column=tuple(p["group_position_to_column"]),
+        profile_id=DU_PROFILES[rows_per_subarray],
     )
 
 
@@ -169,8 +191,10 @@ class DuLayout:
 
     def __init__(self, fmt, *, L, G, n_inst, d_s, u_s, d_c=None, u_c=None, k=1,
                  ideal_salp=False, transfer_granularity="ideal", arith_variant="l0",
-                 optimized_add=True, transfer_order="instance"):
-        g = self.geometry = du_geometry()
+                 optimized_add=True, transfer_order="instance", rows_per_subarray=1024, split=False):
+        g = self.geometry = du_geometry(rows_per_subarray)
+        # W §10a: split = Score (K) and Context (V) in two adjacent aligned k-sets of one Bank.
+        self.split = bool(split)
         self.arith = arithmetic_requirements(fmt, arith_variant,
                                              bool(optimized_add) if arith_variant != "l0" else True)
         self.fmt = fmt
@@ -212,19 +236,35 @@ class DuLayout:
         # W §7 row budget and fixed local-row order.
         bits = self.bits = self.arith["bits"]
         C, T = len(self.arith["constants"]), self.arith["temporaries"]
-        regions = (("score_input", d_s), ("score_vector", d_s * u_s), ("score_ps", u_s),
-                   ("context_input", d_c), ("context_vector", d_c * u_c), ("context_ps", u_c),
-                   ("P", 1), ("X", 1))
         self.constant_rows = {name: i for i, name in enumerate(self.arith["constants"])}
         self.temporary_rows = tuple(range(C, C + T))
-        self.regions, row = {}, C + T
-        for name, count in regions:
-            self.regions[name] = (row, count)
-            row += bits * count
+        self.regions = {}
+        per_kind = dict(score=(("score_input", d_s), ("score_vector", d_s * u_s), ("score_ps", u_s)),
+                        context=(("context_input", d_c), ("context_vector", d_c * u_c), ("context_ps", u_c)))
+        if not self.split:
+            regions = per_kind["score"] + per_kind["context"] + (("P", 1), ("X", 1))
+            row = C + T
+            for name, count in regions:
+                self.regions[name] = (row, count)
+                row += bits * count
+            self.kind_rows = None
+        else:
+            # Each kind's subarray: constants, temporaries, {input, vector, PS}, P, X.
+            regions, self.kind_rows = (), {}
+            for kind, own in per_kind.items():
+                row = C + T
+                for name, count in own + ((f"{kind}_P", 1), (f"{kind}_X", 1)):
+                    self.regions[name] = (row, count)
+                    row += bits * count
+                regions += own + ((f"{kind}_P", 1), (f"{kind}_X", 1))
+                self.kind_rows[kind] = row
+            row = max(self.kind_rows.values())
         self.rows_used = row
         slots = sum(count for _, count in regions)
         self.row_budget = dict(constants=C, temporaries=T, slots=slots, bits=bits,
                                rows=row, rows_per_subarray=g["rows_per_subarray"])
+        if self.split:
+            self.row_budget["kind_rows"] = dict(self.kind_rows)
         if row > g["rows_per_subarray"]:
             raise LayoutError(f"row budget {row} exceeds {g['rows_per_subarray']} rows per subarray")
 
@@ -234,10 +274,11 @@ class DuLayout:
         capacity = k * g["row_bits"]
         count = -(-self.total_columns // capacity)
         banks = g["banks"]
-        if ((count - 1) // banks + 1) * k > g["subarrays_per_bank"]:
+        span = k * (2 if self.split else 1)  # subarrays of one row-set (both kinds when split)
+        if ((count - 1) // banks + 1) * span > g["subarrays_per_bank"]:
             raise LayoutError("row-sets exceed the subarray sets of 16 Banks")
         self.row_sets = tuple(
-            RowSet(r, r % banks, self.bank_context(r % banks), r // banks, (r // banks) * k, k,
+            RowSet(r, r % banks, self.bank_context(r % banks), r // banks, (r // banks) * span, k,
                    r * capacity, min(capacity, self.total_columns - r * capacity))
             for r in range(count))
         self._groups = {}
@@ -248,14 +289,31 @@ class DuLayout:
         groups = self.geometry["bank_groups"]
         return (0, 0, flat_bank % groups, flat_bank // groups)
 
+    OPERAND_KIND = {"k_append": "score", "v_append": "context", "score_input": "score", "score_ps": "score",
+                    "context_input": "context", "context_ps": "context"}
+
+    def kind_offset(self, kind):
+        """Subarray offset of ``kind``'s k-set from the row-set's ``s0`` (``k`` for split Context)."""
+        if kind not in ("score", "context"):
+            raise KeyError(kind)
+        return self.k if self.split and kind == "context" else 0
+
+    @staticmethod
+    def region_kind(region):
+        return "context" if region.startswith("context") else "score"
+
+    def scratch_row(self, kind, name):
+        """Local row of scratch slot ``name`` ("P" or "X") used by ``kind``'s program."""
+        return self.slot_row(f"{kind}_{name}" if self.split else name)
+
     def slot_row(self, region, index=0):
         first, count = self.regions[region]
         if not 0 <= index < count:
             raise IndexError(f"{region} slot {index} outside [0, {count})")
         return first + self.bits * index
 
-    def bitline(self, beta):
-        """W §7 L4: global bitline -> row-set, subarray, rho, burst, mat, column."""
+    def bitline(self, beta, kind="score"):
+        """W §7 L4: global bitline -> row-set, subarray (of ``kind``), rho, burst, mat, column."""
         g = self.geometry
         if not 0 <= beta < self.total_columns:
             raise IndexError("bitline outside the instance columns")
@@ -265,7 +323,7 @@ class DuLayout:
         mat, h = divmod(within, g["hffs_per_mat"])
         column = g["group_position_to_column"][burst * g["hffs_per_mat"] + h]
         return dict(row_set=r, flat_bank=self.row_sets[r].flat_bank,
-                    subarray=self.row_sets[r].s0 + sub, rho=rho, burst=burst,
+                    subarray=self.row_sets[r].s0 + self.kind_offset(kind) + sub, rho=rho, burst=burst,
                     logical_mat=mat, column=column)
 
     def score_column(self, cols):
@@ -316,7 +374,7 @@ class DuLayout:
         for global_burst in np.unique(betas // g["burst_bits"]).tolist():
             r, rem = divmod(global_burst, bursts_per_set)
             sub, burst = divmod(rem, g["bursts_per_row"])
-            base = (self.row_sets[r].s0 + sub) * g["rows_per_subarray"]
+            base = (self.row_sets[r].s0 + self.kind_offset(self.OPERAND_KIND[operand]) + sub) * g["rows_per_subarray"]
             touched.extend((r, base + row, burst) for row in local_rows)
         touched.sort()
         charged = -(-useful // BURST_BYTES) if self.transfer_granularity == "ideal" else len(touched)
@@ -338,7 +396,8 @@ class DuLayout:
         g = self.geometry
         k = 1
         while k <= g["subarrays_per_bank"]:
-            if -(-self.total_columns // (k * g["row_bits"])) <= g["banks"]:
+            if -(-self.total_columns // (k * g["row_bits"])) <= g["banks"] and \
+                    k * (2 if self.split else 1) <= g["subarrays_per_bank"]:
                 return k
             k *= 2
         return None
@@ -378,8 +437,10 @@ class DuLayout:
             "transfer_granularity": self.transfer_granularity,
             "transfer_order": self.transfer_order,
             "placement_profile": g["name"], "row_budget": dict(self.row_budget),
+            **({} if g["rows_per_subarray"] == 1024 and not self.split else
+               {"rows_per_subarray": g["rows_per_subarray"], "split": self.split}),
             "columns_per_instance": self.columns_per_instance, "total_columns": self.total_columns,
-            "min_subarrays": -(-self.total_columns // g["row_bits"]),
+            "min_subarrays": -(-self.total_columns // g["row_bits"]) * (2 if self.split else 1),
             "k_single_step": self.k_single_step(),
             "row_set_count": len(self.row_sets), "banks_used": min(len(self.row_sets), banks),
             "sequential_row_sets_per_bank": max(per_bank.values()),

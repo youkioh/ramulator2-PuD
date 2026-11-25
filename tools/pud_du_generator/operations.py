@@ -83,7 +83,7 @@ class PuDProgram:
 
     def requests(self, layout, row_set):
         """Full-row k-set requests of one row-set, as v3 trace tuples."""
-        base = row_set.s0 * layout.geometry["rows_per_subarray"]
+        base = (row_set.s0 + layout.kind_offset(self.kind)) * layout.geometry["rows_per_subarray"]
         head = (*row_set.context, 0, layout.geometry["logical_mats"] - 1, row_set.k)
         return [(opcode, *head, *(base + r for r in rows)) for opcode, rows in self.primitives]
 
@@ -96,7 +96,7 @@ def build_program(layout, kind):
     arith, bits = layout.arith, layout.bits
     rows = layout.geometry["rows_per_subarray"]
     temporaries = layout.temporary_rows
-    P, X = layout.slot_row("P"), layout.slot_row("X")
+    P, X = layout.scratch_row(kind, "P"), layout.scratch_row(kind, "X")
     operations, primitives = [], []
 
     def emit(op, slot, step, a, b, dst):
