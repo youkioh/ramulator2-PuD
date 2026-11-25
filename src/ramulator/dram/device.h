@@ -113,6 +113,15 @@ class DRAMDevice {
   // Row open check — flat bank lookup (always single bank)
   bool check_node_open(int command, const AddrVec_t& addr_vec, Clk_t clk);
 
+  // Opt-in experiment seam (controller `pud_activation_window`; default
+  // "exempt" leaves PuD activations outside nRRD/nFAW, as accepted). Other
+  // modes add a device-level activation ledger shared by conventional ACTs and
+  // PuD compute activations: "sense"/"all" count each sensing / every ACT_PUD*
+  // command as one ACT; "sense_k"/"all_k" count it as k ACTs (its subarray
+  // count). Not a modeling decision; see
+  // docs/pud/references/investigations/2026-11-25-peak-power-and-parallelism.md.
+  void configure_pud_activation_window(const std::string& mode);
+
   // Compute flat bank index from addr_vec
   int get_flat_bank_id(const AddrVec_t& addr_vec) const;
 
@@ -172,6 +181,17 @@ class DRAMDevice {
   // lockstep subarray-set request (k > 1); 0 keeps k = 1 timing.
   Clk_t m_pud_salp_local_edge_penalty = 0;
   std::map<int, Clk_t> m_pud_resource_ready, m_command_resource_ready;
+  // Activation ledger of configure_pud_activation_window (inactive when
+  // m_act_window_mode == 0). Per flat Bank: last activation issue; per Rank:
+  // expiry cycles of the activation units still inside an nFAW window.
+  int m_act_window_mode = 0;  // 0 exempt, 1 sense, 2 sense_k, 3 all, 4 all_k
+  int m_act_cmd = -1, m_act_nRRDS = 0, m_act_nRRDL = 0, m_act_nFAW = 0;
+  int m_act_banks_per_group = 1, m_act_banks_per_rank = 1;
+  std::vector<Clk_t> m_act_last;
+  std::vector<std::vector<Clk_t>> m_act_expiry;
+  int pud_activation_units(const Request& req, const PuDOccurrence& occurrence) const;
+  bool activation_window_ready(int flat_bank, int units, Clk_t clk) const;
+  void record_activation(int flat_bank, int units, Clk_t clk);
   bool pud_resources_ready(int command, Clk_t clk, bool conventional) const;
   void record_pud_resources(int command, Clk_t clk, bool conventional);
   void validate_pud_reservation(const Request& req, const PuDExecutionContext* context) const;

@@ -141,6 +141,9 @@ bool DRAMDevice::check_pud_timing(const Request& req, const PuDOccurrence& occur
       !req.pud_context.expired()) validate_pud_reservation(req, context);
   validate_pud_command(req, occurrence, context);
   return pud_resources_ready(occurrence.command, clk, false) &&
+         (m_act_window_mode == 0 ||
+          activation_window_ready(get_flat_bank_id(occurrence.location()->external),
+                                  pud_activation_units(req, occurrence), clk)) &&
          (!is_movement_request_type(req.type_id) ||
           check_pud_occurrence_timing(req, clk, make_movement_timing_constraints(*m_spec))) &&
          check_pud_local_timing(req, clk, *m_spec, m_pud_salp_local_edge_penalty) &&
@@ -171,6 +174,9 @@ void DRAMDevice::issue_pud_command(Request& req, const PuDOccurrence& occurrence
   // prefix retains activated operand identity; no selected-range shadow exists.
   pud_binding(*m_spec).publish_shared_timing(*m_root, occurrence.command, occurrence.location()->external, clk);
   record_pud_resources(occurrence.command, clk, false);
+  if (m_act_window_mode != 0) {
+    record_activation(get_flat_bank_id(occurrence.location()->external), pud_activation_units(req, occurrence), clk);
+  }
   const auto command = occurrence.action;
   using Phase = PuDExecutionContext::Phase;
   if (occurrence.terminal) {
@@ -228,6 +234,7 @@ void DRAMDevice::issue_command(int command, const AddrVec_t& addr_vec, Clk_t clk
   validate_command(command, addr_vec, clk);
   if (!pud_resources_ready(command, clk, true)) throw std::logic_error("C/A occupied by PuD command");
   m_root->update_timing(command, addr_vec, clk);
+  if (m_act_window_mode != 0 && command == m_act_cmd) record_activation(get_flat_bank_id(addr_vec), 1, clk);
   apply_action(command, addr_vec, clk);
   // PuD invocation dispatch must respect the current raw command cycle.
   // Conventional timing and dual/multi-cycle bus generation retain their behavior.
@@ -235,7 +242,81 @@ void DRAMDevice::issue_command(int command, const AddrVec_t& addr_vec, Clk_t clk
 }
 
 bool DRAMDevice::check_timing(int command, const AddrVec_t& addr_vec, Clk_t clk) {
-  return pud_resources_ready(command, clk, true) && m_root->check_timing(command, addr_vec, clk);
+  return pud_resources_ready(command, clk, true) && m_root->check_timing(command, addr_vec, clk) &&
+         (m_act_window_mode == 0 || command != m_act_cmd ||
+          activation_window_ready(get_flat_bank_id(addr_vec), 1, clk));
+}
+
+void DRAMDevice::configure_pud_activation_window(const std::string& mode) {
+  static const char* const kModes[] = {"exempt", "sense", "sense_k", "all", "all_k"};
+  int found = -1;
+  for (int i = 0; i < 5; ++i) {
+    if (mode == kModes[i]) found = i;
+  }
+  if (found < 0) {
+    throw std::runtime_error("pud_activation_window must be one of exempt, sense, sense_k, all, all_k");
+  }
+  m_act_window_mode = found;
+  if (found == 0) return;
+  for (const char* t : {"nRRDS", "nRRDL", "nFAW"}) {
+    if (!m_spec->has_timing(t)) {
+      throw std::runtime_error(std::string("pud_activation_window requires timing ") + t);
+    }
+  }
+  if (!m_spec->has_command("ACT") || !m_spec->has_level("Rank") || !m_spec->has_level("BankGroup")) {
+    throw std::runtime_error("pud_activation_window requires ACT, Rank and BankGroup");
+  }
+  m_act_cmd = m_spec->get_command_id("ACT");
+  m_act_nRRDS = m_spec->get_timing_value("nRRDS");
+  m_act_nRRDL = m_spec->get_timing_value("nRRDL");
+  m_act_nFAW = m_spec->get_timing_value("nFAW");
+  const auto& sizes = m_spec->organization.level_sizes;
+  const int rank_level = m_spec->get_level_id("Rank");
+  m_act_banks_per_group = sizes[m_bank_level];
+  m_act_banks_per_rank = 1;
+  for (int lvl = rank_level + 1; lvl <= m_bank_level; ++lvl) m_act_banks_per_rank *= sizes[lvl];
+  m_act_last.assign(m_bank_nodes.size(), -1);
+  m_act_expiry.assign(m_bank_nodes.size() / m_act_banks_per_rank, {});
+}
+
+int DRAMDevice::pud_activation_units(const Request& req, const PuDOccurrence& occurrence) const {
+  if (is_movement_request_type(req.type_id)) return 0;
+  const auto a = occurrence.action;
+  const bool sensing =
+      a == PuDCommand::ActivateWithSensing || a == PuDCommand::ActivateWithSensingAndOffsetCancellation;
+  const bool activation = sensing || a == PuDCommand::Activate || a == PuDCommand::ActivateWithOffsetCancellation;
+  const bool counted = m_act_window_mode <= 2 ? sensing : activation;
+  if (!counted) return 0;
+  if (m_act_window_mode == 1 || m_act_window_mode == 3) return 1;
+  const auto& operands = req.pud_locations->operands;
+  return operands.empty() ? 1 : operands.front().location.origin.subarray_count;
+}
+
+bool DRAMDevice::activation_window_ready(int flat_bank, int units, Clk_t clk) const {
+  if (units <= 0) return true;
+  // nRRD_S / nRRD_L to activations of other Banks (same-Bank spacing is the
+  // command's own Bank/PRADA timing).
+  const int rank = flat_bank / m_act_banks_per_rank;
+  const int group = flat_bank / m_act_banks_per_group;
+  for (int b = rank * m_act_banks_per_rank; b < (rank + 1) * m_act_banks_per_rank; ++b) {
+    if (b == flat_bank || m_act_last[b] < 0) continue;
+    const int gap = b / m_act_banks_per_group == group ? m_act_nRRDL : m_act_nRRDS;
+    if (clk < m_act_last[b] + gap) return false;
+  }
+  // nFAW: at most four activation units in flight; a command of more than
+  // four units needs an empty window (record_activation releases its units
+  // four per nFAW, which keeps the long-run rate at four per nFAW).
+  int live = 0;
+  for (Clk_t e : m_act_expiry[rank]) live += e > clk;
+  return live + std::min(units, 4) <= 4;
+}
+
+void DRAMDevice::record_activation(int flat_bank, int units, Clk_t clk) {
+  if (units <= 0) return;
+  m_act_last[flat_bank] = clk;
+  auto& expiry = m_act_expiry[flat_bank / m_act_banks_per_rank];
+  std::erase_if(expiry, [clk](Clk_t e) { return e <= clk; });
+  for (int i = 0; i < units; ++i) expiry.push_back(clk + static_cast<Clk_t>(m_act_nFAW) * (i / 4 + 1));
 }
 
 int DRAMDevice::get_preq_command(int command, const AddrVec_t& addr_vec, Clk_t clk) {

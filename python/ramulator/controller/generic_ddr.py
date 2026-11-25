@@ -20,6 +20,7 @@ class GenericDDR(Component):
     pud_subarray_set_max = Param(int, default=1)
     pud_subarray_set_ideal = Param(bool, default=False)
     pud_salp_local_edge_penalty = Param(int, default=0)
+    pud_activation_window = Param(str, default='exempt')
     write_completion_delay = Param(bool, default=False)
     pud_buffer_size = Param(int, default=32)
     pud_placement_profile = Param(str, default='')
