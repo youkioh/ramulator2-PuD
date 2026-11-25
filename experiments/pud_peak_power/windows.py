@@ -37,8 +37,15 @@ def load_trace(path):
 
 
 def reconstruct(trace_rows, record, k=1, cycles=None, wordline=0.22, n_fraction=0.88, periphery=0.496,
-                oc_fraction=0.0):
-    """Per-cycle energy (nJ per cycle per DIMM) of each component, as numpy arrays."""
+                oc_fraction=0.0, shared_roles=None):
+    """Per-cycle energy (nJ per cycle per DIMM) of each component, as numpy arrays.
+
+    ``pud`` uses the plugin's primary rule E*(periphery + (1-periphery)*k) for
+    every PuD role; ``pud_upper`` the linear rule E*k. ``shared_roles`` (a set
+    of roles) adds the offline-only ``pud_sense`` series, which applies the
+    periphery share to the E_ACT part of those roles only and E*k elsewhere
+    (sensitivity rule, not a plugin rule).
+    """
     d = {name: v["value"] for name, v in record["derived"].items()}
     chips = record["chips"]
     cycles = record["cycles"] if cycles is None else cycles
@@ -51,6 +58,8 @@ def reconstruct(trace_rows, record, k=1, cycles=None, wordline=0.22, n_fraction=
              "PREpb_PUD": E_PRE}
     span = cycles + 2048
     diff = {c: np.zeros(span + 1) for c in COMPONENTS if c != "bg"}
+    if shared_roles is not None:
+        diff["pud_sense"] = np.zeros(span + 1)
 
     def add(comp, start, interval, energy):
         r = energy / interval
@@ -115,6 +124,11 @@ def reconstruct(trace_rows, record, k=1, cycles=None, wordline=0.22, n_fraction=
             interval = nRP if role == "PREpb_PUD" else PUD_TIMING_CK[PUD_INTERVAL[role]]
             add("pud", clk, interval, chips * e_pud[role] * prim)
             add("pud_upper", clk, interval, chips * e_pud[role] * k)
+            if shared_roles is not None:
+                e = chips * e_pud[role] * k
+                if role in shared_roles:
+                    e -= chips * periphery * E_ACT * (k - 1)
+                add("pud_sense", clk, interval, e)
         if role == "PREpb_PUD":
             pud_live[b] -= 1
             salp -= k - 1
@@ -137,8 +151,10 @@ def reconstruct(trace_rows, record, k=1, cycles=None, wordline=0.22, n_fraction=
     return out
 
 
-def series(rec, upper=False, dynamic_only=False):
-    pud = rec["pud_upper"] if upper else rec["pud"]
+def series(rec, upper=False, dynamic_only=False, rule=None):
+    """rule: None/'primary', 'upper' (linear) or 'sense' (needs shared_roles)."""
+    rule = rule or ("upper" if upper else "primary")
+    pud = rec[{"primary": "pud", "upper": "pud_upper", "sense": "pud_sense"}[rule]]
     dyn = rec["conv_actpre"] + rec["array_rdwr"] + rec["io"] + pud
     return dyn if dynamic_only else dyn + rec["ref"] + rec["bg"]
 

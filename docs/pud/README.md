@@ -107,7 +107,9 @@ energy and end-to-end snapshots are:
 - [peak power and parallelism](references/investigations/2026-11-25-peak-power-and-parallelism.md)
   (2026-11-25: DRAM peak-power constraint taxonomy, PuD literature
   assumptions, peak decomposition, peak vs Banks and `k`, cost of an opt-in
-  nRRD/nFAW activation window; data and scripts in `experiments/pud_peak_power/`)
+  nRRD/nFAW activation window; follow-up: PRADA ref. [27], silicon-PIM power
+  handling, BLP vs SALP limits reported separately, why SALP looks cheaper;
+  data and scripts in `experiments/pud_peak_power/`)
 
 ## Plans (`plans/`)
 

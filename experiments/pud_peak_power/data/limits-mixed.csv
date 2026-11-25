@@ -1,0 +1,13 @@
+limit,cap_mw,k_rule,best_throughput,best_points
+tFAW-envelope,1380.1,primary,70.32,1x4 2x2 4x1
+tFAW-envelope,1380.1,linear,70.32,1x4 2x2 4x1
+tFAW-envelope,1380.1,sense-shared,70.32,1x4 2x2 4x1
+IDD7-envelope,2508.8,primary,281.27,1x16 2x8 4x4 8x2
+IDD7-envelope,2508.8,linear,140.63,1x8 2x4 4x2 8x1
+IDD7-envelope,2508.8,sense-shared,140.63,1x8 2x4 4x2 8x1
+HBM-PIM+5.4%xIDD7,2644.3,primary,281.27,1x16 2x8 4x4 8x2
+HBM-PIM+5.4%xIDD7,2644.3,linear,140.63,1x8 2x4 4x2 8x1
+HBM-PIM+5.4%xIDD7,2644.3,sense-shared,140.63,1x8 2x4 4x2 8x1
+UPMEM-1.2Wx8chips,9600.0,primary,1125.04,4x16 8x8
+UPMEM-1.2Wx8chips,9600.0,linear,1009.4,16x4
+UPMEM-1.2Wx8chips,9600.0,sense-shared,1009.4,16x4

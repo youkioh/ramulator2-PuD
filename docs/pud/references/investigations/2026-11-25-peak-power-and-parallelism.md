@@ -83,8 +83,8 @@ not with a specified limit.
   - The claim: `tRRD`/`tFAW` budget power for ACT+RD/WR+I/O, so ACTs without
     data transfer are exempt.
   - It gives no measurement.
-  - Whether ref. [27] (Mathew et al., MEMSYS 2017) supports the claim is
-    Unverified.
+  - Ref. [27] is Mathew et al., MEMSYS 2017. Its support for the claim is
+    examined in §5 (follow-up): it is a stretch.
   - It contradicts the reasons in Newton, HiRA and Bhati, which attribute
     `tFAW` to activation current itself.
 - **Ambit** (arXiv ext. §7), **SIMDRAM** §7.2, **MIMDRAM** p.11,
@@ -325,7 +325,7 @@ Peaks under the ledger:
   the terminal PREs are uncounted, and spread tails overlap. Bounding power
   needs an energy (token) budget, not an ACT count (Inferred).
 
-**(b) Analytic envelope caps** (from the exempt grid; `data/envelope-caps.csv`):
+**(b) Analytic envelope caps** (from the exempt grid; `data/limits-mixed.csv`):
 
 | Envelope | `k` rule | admissible max `Banks x k` | best throughput | vs 16x1 exempt (252) |
 | --- | --- | ---: | ---: | ---: |
@@ -409,3 +409,499 @@ unchanged. Options for the open activation-current issue:
 
 I recommend 1+2 now. Option 3 or 4 should wait for vendor or measured
 evidence on simultaneous PuD activation current.
+
+---
+
+# Follow-up (2026-11-25, second pass)
+
+Four further questions from the user. BLP and SALP are reported separately
+throughout. Sources marked Verified were read in the primary document. The
+author copy of [27] counts as primary.
+
+## Follow-up direct answers
+
+1. **PRADA's [27]** is Mathew et al., MEMSYS 2017 ("ORGR").
+   - It *asserts*, without a citation or a measurement, that tRRD/tFAW budget
+     "many ranks" doing Read/Write. It measured only retention and average
+     IDD5 on one DDR3 module. It still keeps a reduced tRRD.
+   - PRADA's "free from these timing constraints" for multi-row PuD ACTs is a
+     **stretch**.
+   - JEDEC and Micron give no rationale for tRRD/tFAW. The sources that do
+     (Shevgoor MICRO'13, Newton, Bhati with Jacob as co-author) tie them to
+     the **activation itself**: charge pumps, VPP, internal regulators (§5).
+2. **Silicon / commercial PIM** never exempts ACTs for lack of data transfer
+   (§6):
+   - Newton gangs 4 ACTs within tFAW; its "aggressive tFAW" needs stronger
+     LDO and pump drivers.
+   - HBM-PIM keeps baseline timings at "+5.4%" power.
+   - PipePIM keeps tFAW and skews activations.
+   - UPMEM is ~1.2 W per chip.
+   - AiM's ACT16 power provision is in closed sources, not read.
+3. **Power limits, BLP and SALP separately** (§7). Throughput is in
+   subarray-prim/µs. BLP (`k = 1`; unconstrained 16 Banks = 252):
+   - tFAW envelope: **≤ 4 Banks** (−72%).
+   - IDD7 envelope: **≤ 8 Banks** (−45%).
+   - Count rule, one per sensing ACT: −27%.
+   - Count rule, one per ACT_PUD*: −72%.
+
+   SALP (1 Bank; unconstrained `k = 16` = 281):
+   - tFAW envelope: **`k ≤ 4`** (−75%) under every rule.
+   - IDD7 envelope: **`k ≤ 16`** (0%) primary, but **`k ≤ 8`** (−50%) linear.
+   - Count rules: free when counted per command; −35% or −75% when weighted
+     by `k`.
+
+   What is restricted:
+   - Peak envelopes cap the degree (number of computing Banks, or `k`).
+   - Count rules cap the activation-command rate.
+
+   Marginal tFAW-peak cost:
+   - BLP: +130 to +183 mW per extra Bank.
+   - SALP: +98 mW (primary) or +189 mW (linear) per extra subarray.
+4. **"SALP is cheaper" is mostly the `k`-rule assumption** (§8):
+   - SALP §6.3's 49.6% is the power of a *separate SA_SEL command*, relative
+     to an ACTIVATE, from a DDR3 55 nm model. It is not a sharing fraction
+     for one command activating `k` subarrays. The plugin also applies it to
+     PRE, `ACT_PUD` and `N`. PAGE reports power ∝ throughput.
+   - At degree 16, equal work:
+     - Primary rule: SALP −37% energy per unit, −18% peak.
+     - Linear rule: −2% energy (all of it timing/background), but **+33%
+       peak**. The lockstep burst is not spread by the command bus.
+   - Defensible range at `k = 16`: 0.82–1.0x linear energy. The default
+     0.535x is an unsupported optimistic bound.
+
+## 5. PRADA's tRRD/tFAW argument and its reference [27] (follow-up item 1)
+
+### 5.1 The citation
+
+PRADA §5.6 ("Sensing Voltage Compensation", p.6) is quoted exactly in §1.2.
+It cites only [27]. PRADA's reference list (p.9, Verified) gives:
+
+> "Deepak M Mathew, Éder F Zulian, Matthias Jung, Kira Kraft, Christian Weis,
+> Bruce Jacob, and Norbert Wehn. 2017. Using Run-Time Reverse-Engineering to
+> Optimize DRAM Refresh. In Proceedings of the International Symposium on
+> Memory Systems. 115–124."
+
+- DOI 10.1145/3132402.3132419.
+- "ORGR" is that paper's scheme, *Optimized Row Granular Refresh*.
+- Read from the author copy (user.eng.umd.edu/~blj/papers/memsys2017.pdf).
+  The ACM DL copy is closed (403).
+
+### 5.2 What [27] claims and measures (Verified; proceedings pages)
+
+The claims:
+- p.116: "tRRD and tFAW can be reduced for Refresh operation since they are
+  partially external and internal power network constraints, in order to
+  reduce the peak power when many ranks perform a normal Read/Write operation
+  in parallel, and because a Read/Write operation which would normally follow
+  an Activate command will not be performed."
+- p.119 (§4): "reducing multiple DRAM timing parameters: tRRD, tRAS, tRP, and
+  ignoring tFAW (by setting it to tFAW = 4 · tRRD) … They serve to reduce the
+  peak power when many ranks perform a normal Read/Write operation in
+  parallel, and they are unnecessary here because a Read/Write operation …
+  will not be performed."
+
+Physical mechanism:
+- The only one argued concerns tRAS, not tRRD/tFAW (p.120): "a RD does not
+  follow an ACT, and therefore there is no voltage drop in the bitline".
+- p.117 notes "voltage regulators, charge pumps and other peripherals are
+  shared between the different banks", but does not connect this to tFAW.
+
+ORGR keeps a reduced tRRD: `t*RRD = 3.75 ns`, with `t*RAS`/`t*RP` reduced
+(p.120).
+
+What was measured (p.121, Table 2):
+- Retention bit-flip tests on one 2 GB DDR3 SO-DIMM (4 Gb x16, one vendor).
+- Time-averaged IDD5 with a multimeter: ORGR 742 mA vs RGR 407 mA and
+  auto-refresh 468 mA at 400 MHz.
+- No peak current, no supply droop, no VPP measurement.
+
+### 5.3 Verdict on PRADA's reading: a stretch, not supported by evidence
+
+- **What PRADA reproduces.** PRADA reproduces [27]'s assertion almost
+  verbatim, but drops "partially".
+- **What [27] gives for it.** [27] gives neither a citation nor a
+  measurement for that assertion. It frames tFAW around "many ranks …
+  in parallel", whereas tFAW is a per-rank activate window. It keeps a
+  reduced tRRD and issues ordinary single-row ACTs.
+- **How far PRADA goes beyond [27].** It goes two steps further:
+  - "free from these timing constraints" (no tRRD, no tFAW);
+  - applied to multi-row activations (TRA and more), which draw more
+    wordline/VPP current per command.
+- **Direct sources say the opposite:**
+  - Bhati et al. (IEEE TC 65(1), §4.1, p.9; Jacob is a co-author of [27]):
+    external refresh ACTs "need to follow tRRD and tFAW to meet DRAM power
+    constraints".
+  - Shevgoor et al. (MICRO 2013, p.6): "In 2D DRAM chips, the charge pump
+    violations typically happen before IR-drop violations. Hence, a larger
+    focus is placed on Activates. Activates consume more charge and dissipate
+    higher average power than Column Rd/Wr … This is why timing constraints
+    (tFAW, tRRD) in 2D DRAM chips refer to the rate at which Activates can be
+    performed", and "the charge pumps on a single die are only provisioned to
+    handle at most 4 simultaneous activates".
+  - Newton §III-D (quoted in §1.1): concurrent ACTs cause the internal
+    voltage drop. Shortening tFAW needs stronger LDO and pump drivers.
+
+### 5.4 What tRRD/tFAW are for: JEDEC and vendor wording
+
+- **JESD79-4 (Sept 2012, mirrored copy; Verified).**
+  - VPP is the "DRAM Activating Power Supply: 2.5V" (p.6).
+  - tFAW is defined only as "Four activate window" (p.78, Fig. 58).
+  - The rationale is not stated.
+- **Micron 8Gb DDR4 datasheet.**
+  - tFAW is "Another timing restriction for consecutive ACTIVATE commands"
+    (pp.140–141), with no rationale.
+  - IDD values "are measured as time-averaged currents" (p.312).
+  - Rev A x8-2400 (pp.328–329) shows the ACT-rate dependence of VPP:
+    - IPP0 3 mA (one-bank ACT loop, also the IPP value for IDD4R reads);
+    - IPP7 15 mA (bank-interleaved ACTs at the nRRD/nFAW rate).
+  - So VPP current rises about 5x with the ACT rate, not with burst reads
+    (Inferred).
+- **Micron TN-41-01 (DDR3 power, Rev. B, p.5; Verified).** "Following an
+  ACT command, the device uses a significant amount of current to decode the
+  command/address and then transfer the data from the DRAM array to the sense
+  amplifiers". Its Fig. 3 labels an "IDD0 Peak". It does not mention tFAW.
+- **Data-path side.**
+  - Shevgoor p.4/6 for **3D stacks**: "Column Rd/Wr instantaneous current
+    (IDD4R/IDD4W) is 3x the instantaneous current for Activates (IDD0)".
+    The same paper says that for 2D DRAM the ACT/charge-pump limit binds
+    first.
+  - [27]'s uncited assertion.
+- **Answer to the physical question.** For 2D DDR4 the primary and vendor
+  sources tie tRRD/tFAW to the **activation itself**: charge pumps / VPP
+  wordline supply and internal regulators under concurrent ACTs. None ties
+  them to the data path.
+
+**Unverified:**
+- Jacob/Ng/Wang "Memory Systems" and Keeth "DRAM Circuit Design": no text
+  obtained.
+- D. Wang's 2005 dissertation §4.4.2 "tFAW": core.ac.uk 403, DRUM 401.
+- Micron TN-40-07 and TN-40-03: block page / 404.
+- Samsung DDR4 device-operation PDF: 404.
+
+## 6. How silicon / commercial PIM handles power limits (follow-up item 2)
+
+| Device | Concurrency | tFAW/tRRD | Power numbers | Circuit justification | Silicon |
+| --- | --- | --- | --- | --- | --- |
+| SK hynix Newton (MICRO 2020) | 4 ACTs ganged per command; all-Bank COMP | kept, but an "aggressive tFAW" variant | COMP "about 4x as much power as Ideal Non-PIM"; "2.8x more power on average" | stronger LDO and DC-DC pump drivers, "higher die area"; power parameters "proprietary" | no (simulation; circuit-level tFAW estimates) |
+| SK hynix GDDR6-AiM (ISSCC'22 / Hot Chips 34) | ACT4 / ACT16: "Activate four/sixteen banks in parallel"; MAC on 1/4/16 Banks | not stated in sources read | none in slides | not stated in sources read | yes (samples run at 2 Gb/s/pin on an FPGA board) |
+| Samsung HBM-PIM (Hot Chips 33; ISSCC'21; ISCA'21) | PIM unit shared by an even/odd Bank pair; AB mode = half the Banks | "Maintain the same … timing parameters as baseline Aquabolt"; "PIM units do not impact standard DRAM timing parameters" | "only 5.4% higher power compared to the HBM" | I/O and PHY power fall | yes (fabricated, unmodified host controller) |
+| Samsung AXDIMM (Hot Chips 33; IEEE Micro'22) | rank-level processing in a buffer FPGA; DRAM unmodified | not stated | −42.6% energy (2-rank); 31.6% memory energy saving | DRAM untouched | FPGA prototype |
+| UPMEM (Hot Chips 31; PrIM) | 8 DPUs per chip, 1 per Bank; DRAM accessed by DPU DMA | not stated | "~1cm2 die – ~1,2W"; server ~700 W vs ~300 W; PrIM TDP estimate 1.2 W/chip | "added to an otherwise mostly unmodified DRAM chip" | yes (product) |
+| PipePIM (IEEE TCAD 2024) | ≤ 2 activated subarrays (MASA) | HBM2 tRRD 4–6 ns, tFAW 16–20 ns kept; all-Bank activation costs `tFAW(N/4−1)+…` | none | "skew the activation timing" to avoid "high peak power" | no (Ramulator) |
+
+Exact quotes (Verified):
+- **Newton §III-D, p.377:** "row activations would be constrained by the
+  usual four-activation timing window (tFAW) for power reasons … Newton
+  addresses this problem by ganging four activations using one command within
+  tFAW constraints".
+- **Newton p.378:** "Newton's tFAW delays are based on the circuit-level
+  estimates".
+- **Newton §III-F:** `tNewton = max(tRRD,tFAW)*(n/4−1)+tACT+col*tCCD`.
+- **HBM-PIM:** Hot Chips 33 slides 8, 9 and 15 as tabulated.
+- **AiM:** Hot Chips 34 poster slides 7 and 21.
+- **PipePIM:** p.1 digital PIMs "cannot activate all banks in parallel due to
+  the power budget … must issue activation commands sequentially"; p.5
+  activating many subarrays at once leads to "high peak power. To mitigate
+  this, we skew the activation timing".
+
+Net finding:
+- None of the primary sources read exempts ACTs from tFAW because no data is
+  transferred.
+- Newton relaxes tFAW only with stronger regulators and pumps (area cost).
+- HBM-PIM keeps the baseline timings.
+- PipePIM keeps tFAW and skews activations.
+
+**Unverified (closed sources not read):**
+- AiM ISSCC'22 paper (DOI 10.1109/ISSCC42614.2022.9731711).
+- AESPA (MICRO'23): a search summary says AiM activation is not
+  tFAW-constrained thanks to per-Bank reservoir capacitors; not read.
+- HBM-PIM ISSCC'21 / ISCA'21 full texts, so no primary text on power
+  bumps / PDN.
+- UPMEM SDK power documentation.
+
+### 6.1 Product budgets mapped onto one DDR4 DIMM (mapping assumptions, not facts)
+
+Two budgets can be mapped onto our DIMM:
+- **HBM-PIM's "+5.4% over the base device."** Applied to the IDD7 envelope
+  (the datasheet's conventional maximum): 2.64 W. Admits the same degrees as
+  IDD7 (§7.3).
+- **UPMEM's ~1.2 W per chip x 8 chips = 9.6 W.** This is DRAM plus DPU logic
+  TDP, so it is a generous ceiling for DRAM-only PuD. It admits every
+  single-axis point. Mixed: best 1,125 (4x16, 8x8; primary) or 1,009 (16x4;
+  linear).
+
+Newton's "4x / 2.8x conventional" is relative to an undisclosed baseline and
+needs stronger regulators. I do not map it.
+
+## 7. Power limits for BLP and SALP, reported separately (follow-up item 3)
+
+Definitions:
+- **BLP degree** = number of concurrently computing Banks at `k = 1`.
+- **SALP degree** = `k` at one Bank.
+- Workload: the same synthetic program as §2.2 (318-primitive Score row-set
+  x 4 repetitions per Bank, NoRefresh).
+- Work unit: one *subarray-primitive* (one primitive applied to one
+  subarray). It is the same unit for both axes, so per-unit energy is
+  comparable.
+
+Three `k` energy rules are always labelled:
+- **primary:** plugin default, `E*(0.496+0.504k)` on every PuD command.
+- **linear:** plugin upper bound, `E*k`.
+- **sense-shared:** an offline sensitivity rule from `windows.py`. The
+  0.496 share applies only to the `E_ACT` of sensing ACTs (`ACT_PUD_S*`);
+  every other PuD command costs `E*k`. See §8 for why.
+
+At `k = 1` all rules coincide, so BLP has one value.
+
+Data: `data/synth-grid.csv`, `data/limits-separate.csv`,
+`data/limits-mixed.csv`, `data/blp-vs-salp-factors.csv`.
+
+### 7.1 BLP (`k = 1`; Banks 1 → 16)
+
+| Banks | throughput (subarray-prim/µs) | time µs | dyn nJ/subarray-prim | total nJ/subarray-prim | avg W | peak tFAW total / dyn W | peak tRC total / dyn W | peak 1 µs total / dyn W |
+| ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |
+| 1 | 17.6 | 72.4 | 6.44 | 34.86 | 0.61 | 0.73 / 0.19 | 0.67 / 0.17 | 0.62 / 0.12 |
+| 2 | 35.2 | 72.4 | 6.44 | 20.72 | 0.73 | 0.91 / 0.37 | 0.83 / 0.34 | 0.75 / 0.24 |
+| 4 | 70.3 | 72.4 | 6.44 | 13.65 | 0.96 | 1.27 / 0.73 | 1.17 / 0.67 | 0.99 / 0.48 |
+| 8 | 140.0 | 72.7 | 6.44 | 10.30 | 1.44 | 1.83 / 1.29 | 1.73 / 1.19 | 1.49 / 0.95 |
+| 16 | 252.4 | 80.7 | 6.44 | 8.58 | 2.17 | 2.68 / 2.14 | 2.55 / 2.01 | 2.29 / 1.75 |
+
+- Dynamic energy per unit is constant: every Bank pays the full per-command
+  `E` (§8.3).
+- Total energy per unit falls only because the rank's background is
+  amortized over more work.
+- **Marginal cost per extra Bank** (tFAW total peak): +183 mW per Bank up to
+  4 Banks; +130 mW per Bank averaged over 1 → 16.
+- **Marginal dynamic energy:** +6.44 nJ per extra Bank-primitive.
+- Extra background: none, while the rank is already active.
+
+### 7.2 SALP (one Bank; `k` 1 → 16)
+
+Throughput is 17.6, 35.2, 70.3, 140.6, 281.3 subarray-prim/µs (time 72.4 µs
+for every `k`).
+
+| `k` | dyn nJ/unit primary / linear / sense | total nJ/unit primary / linear / sense | avg W p / l / s | peak tFAW total W p / l / s | peak tRC W p / l / s | peak 1 µs W p / l / s |
+| ---: | --- | --- | --- | --- | --- | --- |
+| 1 | 6.44 / 6.44 / 6.44 | 34.86 / 34.86 / 34.86 | 0.61 / 0.61 / 0.61 | 0.73 / 0.73 / 0.73 | 0.67 / 0.67 / 0.67 | 0.62 / 0.62 / 0.62 |
+| 2 | 4.84 / 6.44 / 5.82 | 19.16 / 20.75 / 20.13 | 0.67 / 0.73 / 0.71 | 0.82 / 0.92 / 0.92 | 0.75 / 0.83 / 0.83 | 0.69 / 0.75 / 0.73 |
+| 4 | 4.04 / 6.44 / 5.51 | 11.30 / 13.70 / 12.77 | 0.79 / 0.96 / 0.90 | 1.02 / 1.29 / 1.29 | 0.92 / 1.17 / 1.17 | 0.82 / 1.00 / 0.94 |
+| 8 | 3.64 / 6.44 / 5.35 | 7.38 / 10.17 / 9.09 | 1.04 / 1.43 / 1.28 | 1.41 / 2.05 / 2.05 | 1.27 / 1.86 / 1.86 | 1.07 / 1.49 / 1.36 |
+| 16 | 3.44 / 6.44 / 5.28 | 5.41 / 8.41 / 7.25 | 1.52 / 2.36 / 2.04 | 2.19 / 3.57 / 3.57 | 1.98 / 3.23 / 3.23 | 1.59 / 2.49 / 2.21 |
+
+- **Marginal cost per extra subarray in the `k`-set** (tFAW total peak,
+  averaged 1 → 16): primary +98 mW; linear +189 mW; sense-shared +189 mW.
+  The peak window holds no sensing ACT, so sense-shared equals linear there.
+- **Marginal dynamic energy per extra subarray-primitive:** primary 3.24 nJ;
+  linear 6.44 nJ; sense-shared 5.20 nJ.
+- Static cost of the extra open subarray: 4.8 mW per DIMM.
+
+### 7.3 Limits on each axis
+
+Peak caps are on the tFAW-window total. Count rules are the opt-in
+`pud_activation_window`.
+
+BLP (`k = 1`). The cap is the number of concurrently computing Banks;
+unconstrained = 16 Banks, 252.4. All three `k` rules give the same BLP
+result.
+
+| limit | max Banks | throughput | lost |
+| --- | ---: | ---: | ---: |
+| tFAW envelope 1.38 W | 4 | 70.3 | 72% |
+| IDD7 envelope 2.51 W | 8 | 140.0 | 45% |
+| count `sense` / `sense_k` (1 per sensing ACT) | rate-limited | 183.3 | 27% |
+| count `all` / `all_k` (1 per ACT_PUD*) | rate-limited | 71.5 | 72% |
+
+SALP (1 Bank). The cap is `k`; unconstrained = `k = 16`, 281.3.
+
+| limit | rule | max `k` | throughput | lost |
+| --- | --- | ---: | ---: | ---: |
+| tFAW envelope | primary / linear / sense | 4 / 4 / 4 | 70.3 | 75% |
+| IDD7 envelope | primary | 16 | 281.3 | 0% |
+| IDD7 envelope | linear / sense | 8 / 8 | 140.6 | 50% |
+| count `sense`, `all` (command counted once) | — | 16 | 281.3 | 0% |
+| count `sense_k` (k units per sensing ACT) | — | rate-limited | 181.7 | 35% |
+| count `all_k` (k units per ACT_PUD*) | — | rate-limited | 71.6 | 75% |
+
+What each limit restricts:
+- Peak envelopes restrict the **degree**: Banks for BLP, `k` for SALP.
+- Count rules restrict the **activation command rate**:
+  - Per-command counting does not touch SALP (one Bank never issues more
+    than 1 sensing ACT per tFAW).
+  - It throttles BLP from 8 Banks up.
+  - `k`-weighted counting caps both axes at the same subarray-activation
+    rate (≈ 182 or ≈ 72).
+- Under the linear rule the two axes reach the same throughput at every peak
+  cap (70 at tFAW, 140 at IDD7). Under the primary rule SALP reaches 2x more
+  at IDD7.
+
+**Mixed operating points** (stated separately; `data/limits-mixed.csv`):
+- tFAW envelope: best 70.3 (1x4, 2x2, 4x1) for every rule.
+- IDD7 envelope, primary: best 281 (1x16, 2x8, 4x4, 8x2).
+- IDD7 envelope, linear or sense-shared: best 140.6 (1x8, 2x4, 4x2, 8x1).
+- A mix never beats the better single axis here.
+
+Product budgets of §6 mapped onto this DIMM: see §6.1.
+
+### 7.4 Which published conclusions depend on what
+
+- **Latency.** These need *no* power limit (the accepted exemption); they
+  do not depend on the energy rule:
+  - `k` gains of 1.70–1.81x at 256 instances;
+  - the GEMV 1.21–1.25x faster than processor-only;
+  - "k buys ≤ 2% at F1".
+  - Under the IDD7 envelope, F16 `k = 4` (16 Banks) is not admissible. With
+    the linear rule the admissible PuD throughput is 140, versus 1,009 for
+    the published 16x4 point.
+  - The §2.5 extrapolation then puts every `k` at ≈ 14.3–14.6 ms (primary
+    cap) or longer (linear cap 140: ≈ 7.31 − 2.70 + 2.70·1009/140.6 ≈ 24 ms
+    for the `k = 4` point; Inferred).
+- **Energy / FLOPS/J at `k > 1`.** These depend on the `k` rule, from the
+  published CSVs (gpt3-6.7b, best latency points):
+  - F16 `k = 16` layer+host 10.57 GFLOPS/J primary vs 9.96 linear;
+    processor-only 6.99.
+  - F4 `k = 4..8` 6.19–6.22 primary vs 6.06 linear; processor-only 5.90.
+  - The ranking survives the linear rule: host energy dominates and PuD
+    dynamic is a small share. Margins shrink by 6% (F16) and 2–3% (F4).
+- **Peak power at `k > 1`.** The published values are primary (7.1 W at
+  `k = 16`); linear gives 12.6 W.
+- Any statement that SALP is cheaper or lower-power than BLP rests on the
+  primary rule (§8).
+
+## 8. Why SALP looks cheaper than BLP, and whether that is physical (follow-up item 4)
+
+### 8.1 What SALP's 49.6% actually is (Verified, SALP ISCA 2012 §6.3, p.8)
+
+> "To switch between multiple activated subarrays, MASA issues additional
+> SA SEL commands. Although SA SEL is the same as ACTIVATE from the memory
+> controller's perspective (Section 5.3), internally, SA SEL does not involve
+> the subarray core, i.e., a subarray's cells. Therefore, we estimate the
+> dynamic power of SA SEL by subtracting the subarray core's power from the
+> dynamic power of ACTIVATE, where the subarray core's power is the sum of the
+> wordline and row-buffer power during activation [46]. Based on our analysis
+> using DRAM modeling tools [31, 46, 63], we estimate the power consumption of
+> SA SEL to be 49.6% of ACTIVATE."
+
+- Quantity: the dynamic power of a **separate SA_SEL command**, which
+  switches the designated subarray, as a fraction of ACTIVATE.
+- It is ACTIVATE only: not PRE, not a wordline increment, not an inversion.
+- Model: Rambus DRAM power model plus Micron DDR3 calculator [31, 46, 63],
+  DDR3 2Gb at 55 nm (SALP §6.1).
+- So 50.4% is wordline + row-buffer (subarray core) power. 49.6% is
+  everything else in an ACTIVATE.
+- SALP never activates `k` subarrays with one command. In MASA every
+  subarray is activated by its own ACTIVATE and selected by its own SA_SEL.
+- SALP §6.2 is separate: "each activated local row-buffer consumes at most
+  0.56mW additional static power". That is the IDD3N−IDD2N difference over
+  8 Banks. It is the source of our `P_SALP_EXTRA`, and it is applied
+  consistently.
+
+Our use is an extrapolation. One lockstep `k`-command pays the 49.6% once,
+and each extra subarray pays only the 50.4% core. That is the "shared
+periphery" reading. It holds only if *all* non-core ACTIVATE power (row
+predecode, global/master wordline path, bank control, command and address
+path) is shared, and *none* of it scales with `k`. SALP states neither.
+
+The plugin also applies the same factor to every PuD command:
+- `ACT_PUD`: 0.22E, itself an extra-wordline (core) increment from Ambit.
+- `N`.
+- The terminal PRE: bitline equalization, subarray-local.
+
+SALP's split gives no basis for sharing in those.
+
+### 8.2 PAGE's same-offset architecture (Verified, PAGE §4.1 p.4, §5.3 p.6)
+
+Shared and per-mat parts:
+- Shared: the global (top) WL decoder, and one row address. The "top mat
+  decoder activates 2^mode consecutive mats ... and the local decoders of
+  2^mode consecutive mats will activate the same row (Addr_local)",
+  "Addr_local can be shared for all local WL decoders".
+- Per mat: the local WL decoder, wordline, bitlines and SAs.
+
+PAGE warns that "Mat-level parallelism could increase the current load on
+DRAM core power supply".
+
+Its result: "Activating multiple rows of SAs has only a minor impact on
+energy efficiency, as both power and throughput scale almost linearly
+according to our customized DRAM power model". Power ∝ throughput means
+energy per subarray-operation is ≈ constant, i.e. near the **linear** rule.
+- The primary rule instead gives 0.535x the energy per unit at `k = 16`
+  (−46.5%). That is not "a minor impact".
+- PAGE's model is undisclosed (§5.1), so this is a qualitative bound.
+
+### 8.3 Is BLP charged full `E` per Bank by construction? (Verified from the datasheet definitions + model code)
+
+- `E_ACT = VDD*(IDD0−IDD3N)*tRAS` and `E_PRE = VDD*(IDD0−IDD2N)*tRP` (E §2).
+- IDD0 is "cycling with one bank active at a time" (Micron Table 136).
+- So `E` is everything the chip draws for one activate–precharge above
+  standby: command/address decode, row-address path, bank control, wordline,
+  sensing, restore, precharge.
+- The datasheet does not split it into chip-global, per-Bank and
+  per-subarray parts.
+- Chip-global *static* periphery sits in IDD3N/IDD2N, which the model
+  charges once per rank (background).
+- Every BLP Bank receives its own ACT command, so it pays its own decode.
+  Charging full `E` per Bank is consistent with the IDD0 definition.
+- Measured: BLP dynamic energy per unit is 6.44 nJ at every degree (§7.1).
+- SALP's discount is not a correction of BLP over-charging. It is an
+  additional assumption that one command serves `k` subarrays.
+- Caveat: the VPP part of `E_ACT` is clamped to 0, because the datasheet
+  maxima give a negative difference (E §2). Wordline-pump energy is
+  therefore absent for both axes equally.
+
+### 8.4 Measured decomposition (degree 16: BLP 16x1 vs SALP 1x16; equal work 20,352 subarray-primitives)
+
+| cause | energy Δ nJ/unit (SALP − BLP) primary / linear / sense | tFAW peak Δ mW (SALP − BLP) primary / linear / sense |
+| --- | --- | --- |
+| `k` energy rule (one command shares the 0.496) | −2.99 / 0 / −1.16 | −1390 / 0 / 0 |
+| timing / residency: shorter time (no bus contention: 72.4 vs 80.7 µs) and one-Bank idle gaps | −0.37 (all rules) | — |
+| SALP extra-subarray static (15 x 0.6 mW x 8 chips) | +0.19 (all rules) | +53 / +36 / +36 (background in the window) |
+| burst shape: the single-Bank burst x `k` in one command vs 16 Banks interleaved by the bus | 0 | +849 (all rules) |
+| **total** | **−3.17 / −0.18 / −1.34** (BLP 8.58 nJ) | **−488 / +885 / +885** (BLP 2,681 mW) |
+
+At degree 8, where the bus is not contended, the energy deltas are
+−2.93 / −0.13 / −1.22 nJ and the peak deltas −419 / +222 / +222 mW (BLP
+10.30 nJ, 1,830 mW). Source: `data/blp-vs-salp-factors.csv`.
+
+Command counts:
+- BLP issues 16x the commands for the same work. That shows up as time (bus
+  0.77) and as peak smoothing.
+- It does not show up as energy except through the `k` rule. Each BLP
+  command is a full `E`; each SALP command is `E*(rule)`.
+
+### 8.5 Verdict
+
+- **"SALP is cheaper in energy" is almost entirely the `k`-rule assumption.**
+  - Primary rule: −37% per unit.
+  - Linear rule: only −2%, all of it timing/background.
+  - Sense-shared rule: −16%.
+- **"SALP has lower peak" holds only under the primary rule** (−18% at
+  degree 16).
+  - Under the linear or sense-shared rule, SALP's peak is **33% higher**
+    than BLP's at the same work and throughput.
+  - The cause: a lockstep command concentrates `k` subarrays' energy in one
+    command, while the bus spreads BLP's commands. This is a timing effect
+    that holds regardless of the energy rule.
+- **Physics supported by a source:**
+  - SALP §6.3 supports that ≈ 50% of *a separate ACTIVATE* is outside the
+    subarray core.
+  - PAGE §4.1 supports a shared global decoder and row address for
+    same-offset activation.
+  - PAGE §5.3 supports near-linear power and throughput, i.e. small sharing.
+- **Our modelling assumptions:**
+  - All 49.6% of `E` is shared across `k` in one command.
+  - It applies to PRE, `ACT_PUD` and `N` as well.
+  - A DDR3 55 nm split transfers to DDR4 8Gb.
+- **The 0.496 split is misapplied in two ways:**
+  - to commands other than a sensing ACTIVATE;
+  - as a fully shared fraction, a reading PAGE's "almost linear" result
+    argues against.
+- **Defensible range.** Per subarray-primitive at `k = 16`, between the
+  sense-shared rule (0.82x linear: dyn 5.28 vs 6.44 nJ) and linear (1.0x).
+  PAGE points to the upper end. The primary 0.535x is an optimistic bound
+  without a source for `k`-command sharing.
+- **Recommendation (not a decision; defaults unchanged):**
+  - Report `k` results under the linear rule as the reference, with the
+    sense-shared rule as the optimistic sensitivity.
+  - Or restrict the plugin's 0.496 sharing to `ACT_PUD_S*` and add an
+    `n`/`pre` sharing parameter defaulting to 0.
+  - The latter changes E §4 and needs user approval.

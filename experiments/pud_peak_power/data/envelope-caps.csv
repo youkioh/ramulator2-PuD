@@ -1,5 +1,0 @@
-envelope,cap_mw,k_rule,max_banks_x_k,best,best_throughput,best_peak_mw,admissible
-tFAW,1380.09,primary,4,1x4,70.32,1019.2,1x1 1x2 1x4 2x1 2x2 4x1
-tFAW,1380.09,upper,4,1x4,70.32,1293.8,1x1 1x2 1x4 2x1 2x2 4x1
-IDD7,2508.8,primary,16,1x16,281.27,2193.0,1x1 1x2 1x4 1x8 1x16 2x1 2x2 2x4 2x8 4x1 4x2 4x4 8x1 8x2
-IDD7,2508.8,upper,8,1x8,140.63,2051.3,1x1 1x2 1x4 1x8 2x1 2x2 2x4 4x1 4x2 8x1

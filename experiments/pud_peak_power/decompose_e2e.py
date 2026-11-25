@@ -100,7 +100,7 @@ def main(argv=None):
                                      "issued")})
     if args.csv:
         with open(args.csv, "w", newline="") as f:
-            wr = csv.DictWriter(f, fieldnames=list(out_rows[0]))
+            wr = csv.DictWriter(f, fieldnames=list(out_rows[0]), lineterminator="\n")
             wr.writeheader()
             wr.writerows(out_rows)
     print("average_power_mw", record["average_power_mw"], "envelopes", record["envelopes_mw"])

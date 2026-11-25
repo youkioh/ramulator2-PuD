@@ -74,7 +74,7 @@ def run_one(out, banks, k, reps, activation_window="exempt", refresh=False):
         sim.finalize()
     record = W.load_record(out / "energy.json.ch0")
     rows = W.load_trace(out / "commands.csv.ch0")
-    rec = W.reconstruct(rows, record, k=k)
+    rec = W.reconstruct(rows, record, k=k, shared_roles=SENSE_CMDS)
     bad = W.validate(rec, record)
     if bad:
         raise RuntimeError(f"reconstruction mismatch {out}: {bad}")
@@ -115,6 +115,20 @@ def summarize(banks, k, reps, stats, record, rows, rec, activation_window):
     row.update({k_: round(v, 3) for k_, v in act_window_stats(rows, cycles, 26, k).items()})
     row["energy_total_nj"] = round(record["totals_nj"]["total"], 1)
     row["energy_total_upper_nj"] = round(record["totals_nj"]["total_upper"], 1)
+    t = record["totals_nj"]
+    units = n_prim * k  # subarray-primitives
+    sense_dyn = float(rec["pud_sense"].sum() + rec["conv_actpre"].sum() + rec["array_rdwr"].sum() + rec["io"].sum())
+    bg = t["background"] + t["refresh"]
+    for rule, dyn in (("primary", t["dynamic"]), ("upper", t["dynamic_upper"]), ("sense", sense_dyn)):
+        row[f"dyn_nj_per_subprim_{rule}"] = round(dyn / units, 4)
+        row[f"total_nj_per_subprim_{rule}"] = round((dyn + bg) / units, 4)
+    row["bg_nj_per_subprim"] = round(bg / units, 4)
+    row["bg_salp_extra_nj"] = round(record["energy_nj"]["background_salp_extra"], 1)
+    for name, w in WINDOWS.items():
+        row[f"peak_{name}_total_sense_mw"] = round(W.peak(W.series(rec, rule="sense"), w, tck_ns)[0], 1)
+        row[f"peak_{name}_dynamic_sense_mw"] = round(
+            W.peak(W.series(rec, dynamic_only=True, rule="sense"), w, tck_ns)[0], 1)
+    row["avg_total_sense_mw"] = round((sense_dyn + bg) / (cycles * tck_ns) * 1000, 1)
     return row
 
 
@@ -142,7 +156,7 @@ def main(argv=None):
     if args.csv:
         args.csv.parent.mkdir(parents=True, exist_ok=True)
         with open(args.csv, "w", newline="") as f:
-            wr = csv.DictWriter(f, fieldnames=list(rows_out[0]))
+            wr = csv.DictWriter(f, fieldnames=list(rows_out[0]), lineterminator="\n")
             wr.writeheader()
             wr.writerows(rows_out)
 
