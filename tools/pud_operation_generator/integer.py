@@ -5,7 +5,8 @@ from collections import deque
 from .core import Builder
 
 
-def _build_multiply(*, signed: bool, width: int):
+def _build_multiply(*, signed: bool, width: int, output_width: int | None = None):
+    output_width = width if output_width is None else output_width
     builder = Builder([f"{operand}{bit}" for operand in "AB" for bit in range(width)])
     builder.width = width
     builder.signed = signed
@@ -81,8 +82,8 @@ def _build_multiply(*, signed: bool, width: int):
         raise AssertionError("unexpected unsigned overflow structure")
 
     builder.taps["full_result"] = result
-    builder.stage = f"output: copy low {width} product bits to R rows"
-    builder.export("R", result[:width])
+    builder.stage = f"output: copy low {output_width} product bits to R rows"
+    builder.export("R", result[:output_width])
     return builder
 
 
