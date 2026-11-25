@@ -72,6 +72,15 @@ def fp8_dot_product(d, format_name, mode):
         for _ in range(d - 1):
             total += add
         return total, max(mul_t, add_t if d > 1 else 0), 8
+    if mode == "fp32":
+        from . import widening_fp32 as w32
+        mul, mul_t = _cached_cost(_FP32_MUL[format_name])
+        add, add_t = _cached_cost(w32.build_fp32_add)
+        for _ in range(d):
+            total += mul
+        for _ in range(d - 1):
+            total += add
+        return total, max(mul_t, add_t if d > 1 else 0), 32
     mul, temporaries = _fixed_mul_cost(format_name)
     for _ in range(d):
         total += mul
@@ -80,6 +89,20 @@ def fp8_dot_product(d, format_name, mode):
         total += add
         temporaries = max(temporaries, add_t)
     return total, temporaries, wf.accumulator_width(format_, d)
+
+
+def _fp32_mul_e4m3():
+    from . import widening_fp32 as w32
+    return w32.build_fp8_mul_fp32(w32.E4M3)
+
+
+def _fp32_mul_e5m2():
+    from . import widening_fp32 as w32
+    from .fp8 import E5M2
+    return w32.build_fp8_mul_fp32(E5M2)
+
+
+_FP32_MUL = {"e4m3": _fp32_mul_e4m3, "e5m2": _fp32_mul_e5m2}
 
 
 @lru_cache(maxsize=None)
@@ -105,14 +128,15 @@ def fp8_main():
     for format_name in ("e4m3", "e5m2"):
         for d in (1, 8, 32, 128):
             base = None
-            for mode in ("fp8", "exact"):
+            for mode in ("fp8", "exact", "fp32"):
                 total, temporaries, bits = fp8_dot_product(d, format_name, mode)
                 base = base or total["latency_ns"]
                 print(f"{d:>4} {format_name:>6} {mode:>6} {bits:>7} {temporaries:>5} {total['primitives']:>8} "
                       f"{total['commands']:>8} {total['latency_ns'] / 1000:>11.1f} "
                       f"{total['latency_ns'] / base:>7.2f}x")
     print("\nfp8  : accepted truncating FP8 MUL/ADD (d MUL + d-1 ADD, FP8 partial sum); "
-          "exact: exact product placed in fixed point + integer accumulate (d MUL + d ADD)")
+          "exact: exact product placed in fixed point + integer accumulate (d MUL + d ADD); "
+          "fp32: exact product in binary32 + chained binary32 RNE adds (d MUL + d-1 ADD)")
 
 
 def main():

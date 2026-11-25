@@ -2,7 +2,7 @@
 
 The conventional FP8 GEMM keeps FP8 operands but accumulates products at a
 higher precision. In a bit-serial substrate the cheapest exact form is a
-fixed-point accumulator: every finite FP8 value is ``sig * 2**(e - 1)`` units
+fixed-point accumulator: every finite FP8 value is ``sig * 2**e`` units
 of ``2**(-bias - fraction_bits)`` (with ``sig`` the significand, shifted left
 once for subnormals), so a product is ``(sig_a * sig_b) << (e_a + e_b)`` units
 squared. No rounding, normalization, or exponent comparison is needed; the only
