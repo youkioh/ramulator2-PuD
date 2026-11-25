@@ -240,6 +240,60 @@ def fig_capacity(cap, proc, path):
     plt.close(fig)
 
 
+def t_rate_axis_cap(axis):
+    """Best (d,u) by throughput and PuD/processor-only speed (same B) along the host-rate axis."""
+    out = []
+    for shape in SHAPES:
+        for rule in ("sum", "max"):
+            for scale in ("inf", 4, 2, 1, 0.5, 0.25, 0.125):
+                cells = [shape, rule, "compute 0" if scale == "inf" else f"{scale}x"]
+                for k in (1, 4, 8, 16):
+                    r = next((r for r in axis if r["shape"] == shape and r["rule"] == rule and r["k"] == k
+                              and str(r["host_rate_scale"]) == str(scale)), None)
+                    cells.append(f"{r['speedup']:.3f} {r['du']}" if r else "-")
+                out.append(cells)
+    return table(["shape", "rule", "host rate", "k=1", "k=4", "k=8", "k=16"], out)
+
+
+def t_sens_cap(sens, cap):
+    """Sensitivities at the best capacity-batch points: step change and speedup vs processor-only."""
+    out = []
+    ref = {(r["shape"], r["d_s"], r["u_s"], r["k"]): r for r in cap}
+    pts = sorted({(r["shape"], r["d_s"], r["u_s"], r["k"]) for r in sens}, key=lambda x: (SHAPES.index(x[0]), x[3]))
+    tags = list(dict.fromkeys(r["sensitivity"] for r in sens))
+    for tag in tags:
+        cells = [tag]
+        for p in pts:
+            r = next((r for r in sens if (r["shape"], r["d_s"], r["u_s"], r["k"]) == p and r["sensitivity"] == tag),
+                     None)
+            d = ref[p]
+            cells.append(f"{r['latency.ns'] / d['latency.ns'] - 1:+.1%} / {r['comparison.speedup_vs_simulated']:.3f}"
+                         if r else "-")
+        out.append(cells)
+    out.insert(0, ["default"] + [f"{us(ref[p]['latency.ns'])} us / {ref[p]['comparison.speedup_vs_simulated']:.3f}"
+                                 for p in pts])
+    short = {"gpt3-6.7b": "gpt3", "llama3.1-8b": "8B"}
+    return table(["parameter"] + [f"{short[p[0]]} ({p[1]},{p[2]}) k={p[3]}" for p in pts], out)
+
+
+def t_formats_cap(fmts, cap):
+    """Best (d,u) by throughput per (shape, format/variant, k) at its own capacity-derived batch."""
+    out = []
+    sets = [("E4M3 L0", [r for r in cap if r["d_s"] * r["u_s"] >= 4]),
+            ("INT8", [r for r in fmts if r["format"] == "int8"]),
+            ("E5M2 L0", [r for r in fmts if r["format"] == "fp8-e5m2"]),
+            ("E4M3 l3-ftz", [r for r in fmts if r["arith_variant"] == "l3-ftz"])]
+    for shape in SHAPES:
+        for k in (1, 8):
+            cells = [shape, k]
+            for _, rows in sets:
+                r = best_by(rows, shape=shape, k=k)
+                cells.append(f"({r['d_s']},{r['u_s']}) B={r['B']} {_tok(r):,.0f} / {r['comparison.speedup_vs_simulated']:.3f}"
+                             if r else "-")
+            out.append(cells)
+    return table(["shape", "k"] + [f"{n}: best (d,u), B, tokens/s / speed vs proc" for n, _ in sets], out)
+
+
 def main():
     rows = write_capacity_csv()
     for shape in SHAPES:
@@ -260,6 +314,19 @@ def main():
         print(f"\n## Capacity-derived batch, best (d,u) per k, {shape}\n" + t_cap_per_k(cap, proc, shape))
         print(f"\n## Capacity-derived batch, every (d,u), {shape}\n" + t_cap_du(cap, proc, shape))
     print("\n## Each system at its own capacity\n" + t_own_capacity(cap, proc))
+    axis = load("rate-axis-cap")
+    if axis:
+        print("\n## Host-rate axis at the capacity-derived batch (recomposed)\n" + t_rate_axis_cap(axis))
+    be = load("breakeven-cap")
+    if be:
+        from .report import t_breakeven
+        print("\n## Break-even at the capacity-derived batch (nearest over gpt3/8b, k <= 16)\n" + t_breakeven(be))
+    sens = load("cap-sens-r512")
+    if sens:
+        print("\n## Sensitivities at the capacity-derived batch\n" + t_sens_cap(sens, cap))
+    fmts = load("cap-formats-r512")
+    if fmts:
+        print("\n## Formats and corrected FP8 at the capacity-derived batch\n" + t_formats_cap(fmts, cap))
     FIG.mkdir(exist_ok=True)
     fig_capacity(cap, proc, FIG / "capacity-throughput.svg")
     return 0
