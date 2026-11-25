@@ -59,8 +59,9 @@ attention work; the Accepted decisions above remain authority for existing
 paths (each affected one carries a dated scope note).
 
 - [pud-fullrow-salp-du-workload](decisions/pud-fullrow-salp-du-workload.md) —
-  circuit-change-free full-row PRADA path, PAGE-style `k`-subarray sets, and
-  d/u Score/Context layouts.
+  circuit-change-free full-row PRADA path, PAGE-style `k`-subarray sets,
+  d/u Score/Context layouts, and (§10a) the 512-row r512 geometry with split
+  Score/Context subarrays and the whole-DRAM KV capacity model.
 - [pud-energy-power-model](decisions/pud-energy-power-model.md) — `PuDEnergy`
   plugin, DDR4 IDD constants, `k` scaling, background/refresh, peak power.
 - [pud-e2e-attention-host-model](decisions/pud-e2e-attention-host-model.md) —
@@ -100,7 +101,9 @@ energy and end-to-end snapshots are:
 - [e2e attention latency/energy results](references/investigations/2026-11-20-e2e-attention-energy-results.md)
   (Phase-5 sweep, regenerated with the calibrated host model: `k = 1` vs
   PAGE `k`, (d,u) decomposition, energy, peak power, host-rate break-even,
-  validations; data and scripts in `experiments/pud_e2e_results/`)
+  validations; §11: whole-DRAM KV capacity and the capacity-derived-batch
+  evaluation on the 512-row geometry; data and scripts in
+  `experiments/pud_e2e_results/`)
 - [host-compute measurement methodology](references/investigations/2026-11-24-host-compute-measurement-methodology.md)
   (2026-11-24: precedent, soundness review, and the stage-1 host-kernel
   measurement on the EPYC 9335; data in `experiments/host_kernels/`)

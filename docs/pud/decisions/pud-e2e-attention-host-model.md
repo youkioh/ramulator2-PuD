@@ -29,6 +29,7 @@ from the stage-1 host-kernel measurement (`experiments/host_kernels/`,
   `n_inst = B*H_kv/C_sys` = 16 for all three shapes of the
   [workload decision](pud-fullrow-salp-du-workload.md). Instances never span
   channels; all cross-instance reductions are on the host.
+- [P] (2026-11-25) Batch and capacity, §1a.
 - [U] Host static power share per channel is `1/C_sys`; host active power is
   shared the same way because the host processes all slices concurrently.
 - Scaling rules stated in every report: latency per step = channel latency;
@@ -39,6 +40,31 @@ from the stage-1 host-kernel measurement (`experiments/host_kernels/`,
 - [P] Command-bus utilization (issued commands / cycles) is reported overall
   and per phase in every result; utilization > 0.7 is flagged as outside the
   per-bank-independence regime.
+
+**1a. Batch from capacity and the comparison rule** ([P], 2026-11-25)
+
+- The fixed W §9 batch (16 instances per channel) holds one layer of a
+  small batch; with every layer resident it uses 1/32–1/80 of what the
+  model's KV caches need. Results now also run at the capacity-derived batch
+  `B = B_max(shape, d, u)` of [W §10a](pud-fullrow-salp-du-workload.md)
+  (`n_inst = B*H_kv/C_sys`; load label `Cap`, run as the fixed batch
+  `B<B>`). The other layers' KV caches are resident and idle: they cost
+  capacity, not time. Background and refresh already cover the whole DIMM.
+- Weights: §5 reads the weight slice from the same channel analytically;
+  their *storage* is not placed in the DIMMs by default (reserved fraction 0
+  [A]). With nominal weights at 1 B/parameter in the DIMMs, gpt3-6.7b and
+  llama3.1-8b keep 88–90% of `B_max` and llama3.1-70b does not fit at all
+  (results report §11); it is analysed but not simulated at capacity.
+- Comparison rule: PuD and processor-only are compared at **equal batch**
+  (the processor-only baseline at the PuD point's `B`). Separately, each
+  system is also reported at its **own capacity-limited batch**: the
+  processor-only horizontal layout stores only K+V (no layout overhead), so
+  it holds `B_proc = floor(DIMM bytes / (layers * 2*128*L)) * C_sys / H_kv`
+  (gpt3 128, llama3.1-8b 512), more than any PuD layout. Throughput is
+  `B / T_step` (one layer-step); the per-step latency is the channel latency.
+- Rejected: deriving `B` from the processor-only capacity for both systems
+  (PuD would not fit), and charging the idle layers' residency to the step
+  (it has no time or dynamic-energy cost in this model).
 
 **2. Simulated host↔DRAM traffic** (audit D7, D8; survey §6 items 6–7)
 

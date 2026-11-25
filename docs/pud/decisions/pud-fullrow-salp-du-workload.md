@@ -123,11 +123,12 @@ products: Score `n = 128, m = L`; Context `n = L, m = 128`.
   programs' constants, precolored and resident.
 - *Row budget* (L3, L5). Per row-set: `rows = C + b*[(d_s + d_s*u_s + u_s) +
   (d_c + d_c*u_c + u_c) + 2] + T <= rows_per_subarray`, with `C` constant rows,
-  the `+2` for slots `P` and `X`, and `T` lowering temporaries. The DDR4 profile
-  keeps 1,024 rows/subarray (L5: 64 subarrays x 1,024 = 65,536 rows/bank, the
-  8Gb x8 organization; O10's 512 is not adopted). Example, FP8 E4M3,
-  `(4,8)` for both: `2 + 8*(44+44+2) + 22 = 744` rows. Infeasible `(d,u)` are
-  rejected by the generator.
+  the `+2` for slots `P` and `X`, and `T` lowering temporaries. Example, FP8
+  E4M3, `(4,8)` for both: `2 + 8*(44+44+2) + 22 = 744` rows. Infeasible
+  `(d,u)` are rejected by the generator. This combined budget with 1,024
+  rows/subarray (v1 profile, L5) is the geometry of the phase-5 results; the
+  d/u e2e path now uses 512 rows/subarray with Score and Context in separate
+  subarrays (§10a), where the budget holds per kind.
 - *Local-row order* (fixed, identical in every subarray of a set): constants,
   temporaries, Score {input, vector, PS}, Context {input, vector, PS}, `P`, `X`.
 - *Bitline enumeration* (L4). Within a row-set, global bitline index `beta`
@@ -187,6 +188,76 @@ The Llama 3.1 70B batch is not in the slides; 16 is an assumption.
   at the start of the step and are not timed. Only per-step transfers
   (§7 KV append, query/S replicas, partial-sum readout) are timed, as defined
   in the e2e decision.
+
+**10a. Geometry, whole-DRAM residency and capacity** (2026-11-25)
+
+*Geometry.*
+
+- [U] The d/u e2e path uses 512 rows per subarray (the October deck's MAT
+  height, O10 p.20, p.52), on the same 8Gb x8 one-rank DIMM. Raw capacity is
+  unchanged (16 Banks x 65,536 rows x 1,024 columns x 8 DQ = 8 Gb per chip,
+  8 GiB per DIMM); a Bank has 128 subarrays of 512 rows instead of 64 of
+  1,024, with the same 65,536 bitlines per DIMM row.
+- [P] Realized as a second placement profile `MIMDRAM_DDR4_8Gb_x8_r512_v1`
+  (identical to v1 except `rows_per_subarray = 512`; the DRAM configuration's
+  `geometry.rows_per_subarray` is set to match). The d/u generator, runner,
+  sweep and capacity model default to it; 1,024 (v1) stays selectable
+  (`rows_per_subarray = 1024`) and reproduces the phase-5 results and cache
+  keys. Rejected: changing v1 globally (it would change the Accepted MIMDRAM
+  GEMV/GEMM baselines).
+- [P] At 512 rows Score and Context of an instance live in separate
+  subarrays of one Bank: row-set `r` uses the aligned Score set
+  `[2k*(r div 16), +k)` and the Context set right after it (`+k`). Each
+  kind's subarray holds `C` constants, `T` temporaries, its input, vector
+  and PS slots and its own `P`, `X`: `C + T + b*(d + d*u + u + 2) <= 512`
+  (E4M3 L0: `d*(u+1) + u <= 59`). Row-sets, commands, transfer bytes and
+  bursts are those of the combined layout; KV appends and K-side transfers
+  go to Score rows, V-side to Context rows. Rejected: keeping Score and
+  Context together at 512 (744-row `(4,8)` and every `d*u >= 32` infeasible,
+  and lower capacity, results report §11), and splitting only when needed
+  (discontinuous layout family).
+- Deck comparison: O10 p.20 budgets one PS slot (`d(u+1) <= 58`); this
+  layout keeps `u` PS slots (§7 per-query readout of all `u` slots), so it
+  admits `d*(u+1) + u <= 59` (e.g. `(1,32)` is in the deck's set, not in
+  ours; `(4,8)`, `(8,4)`, `(2,16)` are in both).
+
+*Residency and capacity.*
+
+- [P] All decoder layers' KV caches of all resident requests are stored in
+  the `C_sys` DIMMs; within a decode step one layer computes at a time (the
+  layers are data-dependent), the others are resident and idle. Layer counts
+  [A]: gpt3-6.7b 32, llama3.1-8b 32, llama3.1-70b 80 (public model
+  configurations; the decks do not state them).
+- [P] Packing `shared-io`: in a subarray, bands (one instance-layer's
+  K or V payload, `b*d*u` rows per column) of *different layers* are stacked
+  and share one copy of constants, temporaries, input replicas, PS slots and
+  `P`/`X`, which are per-step scratch of the active layer. Bands per
+  subarray `s = floor((rows - shared) / band)`; a layer never holds two bands
+  of one column range (no same-layer stacking, which would serialize its
+  row-sets). Rejected: `column` = the layout as implemented by `DuLayout`
+  (one band per column; every row above the band is lost: at 1,024 rows
+  `(1,4)` stores 1/14 of `shared-io`), and `private-io` (each band keeps its
+  own replicas and PS slots: 41–100% of `shared-io`, equal only where one
+  band fills the subarray). Both remain computable.
+- [P] Placement: column ranges are listed Bank-first per band slot,
+  slot-major; each layer owns one consecutive run of `n_inst*N_col`
+  columns. The active layer's row-sets are therefore the Bank-first row-sets
+  of §7 up to a rotation of Banks and subarrays, and the simulated placement
+  (first row-sets) is timing-equivalent. Layers may share a `k`-set:
+  activating it for one layer also computes on another layer's columns,
+  which only reads that layer's K/V rows (the replay checks that every PuD
+  phase leaves input, vector and constant rows unchanged) and writes shared
+  scratch rows. A run not starting on a `k`-set boundary touches at most one
+  more, partially used row-set than simulated (reported as
+  `layer_aligned_to_k_sets`). Capacity is column-granular and independent of
+  `k`.
+- [P] Capacity-derived load (`Cap`): `B = B_max(shape, d, u)` = the largest
+  batch with `B*H_kv/C_sys` integer and `layers * n_inst * N_col <= s *
+  columns` and `n_inst * N_col <= columns` per DIMM; one batch per
+  `(shape, (d,u))`, equal for every `k`. Parameters: layers resident
+  (default all), reserved fraction for non-KV data (default 0 [A]; weights
+  are a sensitivity), packing policy. Fixed-batch loads (`F<n>`, `B<n>`) stay
+  available and reproducible; every result reports its capacity check.
 
 **11. Relation to Accepted decisions**
 
@@ -304,12 +375,27 @@ Rationale
 - Bank-first row-set assignment maximizes Bank parallelism; fill-first
   minimizes command count because full-row operations cost the same time
   regardless of fill.
-- Keeping 1,024 rows/subarray avoids changing the frozen DDR4 profile, which
-  would alter Accepted baselines; O10's 512 conflicts with 64 subarrays/bank
-  for 8Gb x8 (gap L5).
+- Keeping 1,024 rows/subarray in v1 avoids changing the frozen DDR4 profile,
+  which would alter Accepted baselines. O10 states 8Gb x8, 512-row MATs and
+  64 subarrays per Bank (p.11 figure, p.52, p.54), which cannot all hold
+  (64 x 512 = 32,768 rows/Bank, a 4Gb x8 Bank). The user fixed 512 rows on
+  8Gb x8 (§10a), hence 128 subarrays per Bank.
+- §10a: a capacity model is needed because one layer's 16–256 instances fill
+  only 1/32–1/80 of what the model's resident KV caches occupy; without it
+  the batch could exceed what the DIMMs hold. `shared-io` is the densest
+  packing that keeps the simulated phase structure and per-layer timing; the
+  split at 512 is free in time (Score and Context phases are sequential) and
+  admits more `(d,u)`.
 
 Evidence
 
+- §10a capacity model and checks: `tools/pud_du_generator/capacity.py`
+  (`test_capacity.py`); r512 profile: `src/ramulator/dram/pud_location_ddr4.cpp`,
+  `tests/unit_tests/test_pud_r512_profile.py`; split layout and replay:
+  `tools/pud_du_generator/test_du.py`; capacity tables and capacity-derived
+  results: [results report](../references/investigations/2026-11-20-e2e-attention-energy-results.md)
+  §11. Subarray-geometry sources (decks, SALP, SiMRA, HiRA, MIMDRAM, PRADA):
+  results report §11.1.
 - PAGE mechanism, decoder change, and missing timing/power data:
   [PAGE investigation](../references/investigations/2026-11-20-page-same-offset-salp.md)
   §1.2–1.6, §2.1, §4 (current subarray representation and the conflict code
@@ -330,6 +416,15 @@ Evidence
 
 Open issues
 
+- §10a: real-chip subarray heights differ (SiMRA reverse-engineers 512 or
+  640 rows on SK hynix 4Gb x8 and 1,024 on Micron 16Gb x16; SALP, MIMDRAM,
+  PRADA, HiRA assume 512–1,024); no source establishes 128 x 512 for 8Gb x8.
+  64 subarrays per Bank is a common modeling assumption, not a standard.
+- §10a: with nominal weights (1 B/parameter) in the same DIMMs, Llama 3.1
+  70B does not fit the 8 x 8 GiB system at any batch; gpt3-6.7b and
+  llama3.1-8b lose 10–12% of `B_max`. Where weights live is not decided.
+- §10a: same-layer stacking (`s > layers`, e.g. `(1,1)`) and partial
+  `k`-set alignment are not simulated.
 - No source gives timing or power for a `k`-subarray activation on DDR4;
   `pud_salp_local_edge_penalty` and the energy scaling stay assumptions.
 - Whether PAGE requires `Addr_top` alignment is Unknown.
