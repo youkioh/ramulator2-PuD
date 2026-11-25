@@ -191,6 +191,9 @@ def series_definitions():
     # every feasible (d,u) at B = B_max(shape, d, u), k <= 16. llama3.1-70b is analysed but not
     # simulated (its nominal weights alone exceed the 8 x 8 GiB system; results report §11).
     s["cap-e4m3-r512"] = [x for n in CAP_SHAPES for x in _tag(grid(n, "Cap", ks=K_PAGE, rows=512), load="Cap")]
+    # Geometry before/after at fixed batch: published best points (phase-5 CSVs, 1,024 rows) re-run on r512.
+    s["fixed-r512"] = [(config(n, load, du=du, k=k, rows=512), dict(load=load, check="geometry-r512"))
+                       for n in CAP_SHAPES for load, du, k in FIXED_R512_POINTS]
     s["gpt3-f16-axis"] = [(config("gpt3-6.7b", "F16", du=du, k=k,
                                   host=dict(host_rate_scale=scale, host_overlap=rule)),
                            dict(load="F16", sensitivity=f"host_rate_scale={scale},host_overlap={rule}"))
@@ -204,6 +207,9 @@ SENSITIVITY_POINTS = [("F1", (1, 4), 1), ("F1", (1, 4), 4), ("F4", (1, 16), 1), 
 # (from the regenerated CSVs; every other best point is unchanged).
 CALIBRATED_BEST = ([(s, "F4", (2, 1), 64) for s in SHAPE_NAMES] + [(s, "F16", (4, 8), 2) for s in SHAPE_NAMES]
                    + [(s, "F16", (4, 2), 64) for s in ("llama3.1-8b", "llama3.1-70b")])
+# Published best points re-simulated on the 512-row geometry (fixed batch, before/after).
+FIXED_R512_POINTS = (("F1", (1, 4), 1), ("F1", (1, 4), 4), ("F4", (1, 16), 1), ("F4", (2, 4), 8),
+                     ("F16", (1, 16), 1), ("F16", (4, 8), 2), ("F16", (4, 4), 4), ("F16", (4, 4), 16))
 # GPT-3 F16 points of the rate axis: the best (d,u) per k <= 16 of the calibrated grid.
 GPT3_F16_POINTS = (((1, 16), 1), ((4, 8), 2), ((4, 4), 4), ((4, 4), 8), ((4, 4), 16))
 
@@ -326,7 +332,7 @@ def run_baseline_series(name, out, jobs):
         b = e2e.baseline(cfg, out, "simulated")
         sim = b["simulated"]
         row = dict(tags, shape=cfg["shape"], B=cfg["shape_dims"]["B"], n_inst=cfg["sizes"]["n_inst"],
-                   **{"capacity.B_max_processor": capacity.processor_capacity(cfg["shape"])["B_max"]})
+                   **{"capacity.B_max_processor": capacity.processor_capacity(capacity.base_shape(cfg["shape"]))["B_max"]})
         flat = {}
         for section in ("latency", "throughput", "energy_nj", "flops_per_j", "power", "bus", "data_movement"):
             e2e._flatten(section, sim.get(section), flat)
@@ -385,7 +391,7 @@ def main(argv=None):
     order = ("grid-e4m3-F1", "grid-e4m3-F4", "validate-scaling", "validate-refresh", "sensitivity",
              "grid-e4m3-l3ftz-F1", "grid-int8-F1", "grid-fp8-e5m2-F1", "grid-e4m3-L8192", "grid-e4m3-l3ftz-F4",
              "grid-int8-F4", "order-row", "grid-rate-scale", "grid-e4m3-F16", "calibration-legacy",
-             "gpt3-f16-axis", "cap-e4m3-r512", "cap-proc")
+             "gpt3-f16-axis", "cap-e4m3-r512", "cap-proc", "fixed-r512")
     names = sorted(list(defs) + list(BASELINE_SERIES), key=lambda n: order.index(n) if n in order else len(order)) \
         if args.series == ["all"] else args.series
     names = [n for n in names if n not in args.exclude]
