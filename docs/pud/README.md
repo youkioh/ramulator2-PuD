@@ -104,6 +104,10 @@ energy and end-to-end snapshots are:
 - [host-compute measurement methodology](references/investigations/2026-11-24-host-compute-measurement-methodology.md)
   (2026-11-24: precedent, soundness review, and the stage-1 host-kernel
   measurement on the EPYC 9335; data in `experiments/host_kernels/`)
+- [peak power and parallelism](references/investigations/2026-11-25-peak-power-and-parallelism.md)
+  (2026-11-25: DRAM peak-power constraint taxonomy, PuD literature
+  assumptions, peak decomposition, peak vs Banks and `k`, cost of an opt-in
+  nRRD/nFAW activation window; data and scripts in `experiments/pud_peak_power/`)
 
 ## Plans (`plans/`)
 
