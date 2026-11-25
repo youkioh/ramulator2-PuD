@@ -181,6 +181,8 @@ products: Score `n = 128, m = L`; Context `n = L, m = 128`.
 | `llama3.1-70b` | GQA | 64 | 8 | 8 | 8192 | 128 | 2048 | 16 [A] |
 
 The Llama 3.1 70B batch is not in the slides; 16 is an assumption.
+[U] (2026-11-25) llama3.1-70b is excluded from the evaluation for now; the
+shape stays defined and its earlier fixed-batch data stay in the repository.
 
 **10. Residency and setup**
 
@@ -255,8 +257,32 @@ The Llama 3.1 70B batch is not in the slides; 16 is an assumption.
   batch with `B*H_kv/C_sys` integer and `layers * n_inst * N_col <= s *
   columns` and `n_inst * N_col <= columns` per DIMM; one batch per
   `(shape, (d,u))`, equal for every `k`. Parameters: layers resident
-  (default all), reserved fraction for non-KV data (default 0 [A]; weights
-  are a sensitivity), packing policy. Fixed-batch loads (`F<n>`, `B<n>`) stay
+  (default all), reserved fraction for non-KV data (default 0), packing
+  policy.
+- [U] (2026-11-25) Model weights live in separate memory, not in the PuD
+  DIMMs: the PuD DIMMs hold KV caches only (reserved fraction 0 is a user
+  choice). The weight-reservation option remains as an analysis knob.
+- [P] *Do K and V need to share a subarray?* No. In DRAM the Score program
+  reads only q replicas and K and writes Score PS; the Context program reads
+  only S replicas and V and writes Context PS; S reaches DRAM only through
+  the host (PS readout, softmax, replica write). The phases are sequential,
+  so no row is used by both. Co-locating them in one column range (§7,
+  `d_s*u_s = d_c*u_c`) was a layout convenience: one row-set list for both
+  phases and shared constants, temporaries and `P`/`X` rows. The split
+  layout's pairing (Context `k`-set right after the Score `k`-set in the
+  same Bank) is required by nothing either: requests, `k`-set alignment and
+  transfer records are per kind, and an independently Bank-first-placed
+  Context set has the same per-Bank row-set counts. With equal Score and
+  Context `(d,u)` the paired and independent pools hold the same `B_max`,
+  so the pairing is kept. Independent `(d_s,u_s) != (d_c,u_c)` with separate
+  K and V pools was screened at the capacity-derived batch (phase-additive
+  recomposition of the uniform runs, within 0.5% of simulation on the
+  uniform points): no mixed pair beats the uniform best `(4,4)`, the best
+  mixed pair is 6–7% lower (results report §11.6); generator support for it
+  is not added. Under `shared-io` a subarray holds K bands *or* V bands
+  (of different layers); mixing K and V bands in one subarray would need
+  both kinds' replica and PS rows (the "512 combined" capacity, up to 33%
+  lower). Fixed-batch loads (`F<n>`, `B<n>`) stay
   available and reproducible; every result reports its capacity check.
 
 **11. Relation to Accepted decisions**
@@ -420,9 +446,9 @@ Open issues
   640 rows on SK hynix 4Gb x8 and 1,024 on Micron 16Gb x16; SALP, MIMDRAM,
   PRADA, HiRA assume 512–1,024); no source establishes 128 x 512 for 8Gb x8.
   64 subarrays per Bank is a common modeling assumption, not a standard.
-- §10a: with nominal weights (1 B/parameter) in the same DIMMs, Llama 3.1
-  70B does not fit the 8 x 8 GiB system at any batch; gpt3-6.7b and
-  llama3.1-8b lose 10–12% of `B_max`. Where weights live is not decided.
+- §10a: weights are in separate memory by user decision; had they shared
+  the DIMMs, Llama 3.1 70B would fit at no batch and gpt3-6.7b /
+  llama3.1-8b would lose 10–12% of `B_max`.
 - §10a: same-layer stacking (`s > layers`, e.g. `(1,1)`) and partial
   `k`-set alignment are not simulated.
 - No source gives timing or power for a `k`-subarray activation on DDR4;

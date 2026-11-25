@@ -22,7 +22,9 @@ from the stage-1 host-kernel measurement (`experiments/host_kernels/`,
   one DDR4-2400R DIMM, 8Gb x8, 1 rank (`DDR4_PuD_Movement`,
   `MIMDRAM_DDR4_8Gb_x8_v1` placement).
 - [P] Target system: `C_sys` channels, each with one 1-rank DIMM
-  (`C_sys = 8` [A], an 8-channel DDR4 server socket). 2 ranks or 2 DIMMs per
+  (`C_sys = 8` [A], an 8-channel DDR4 server socket). [U] (2026-11-25) One 1-rank
+  DIMM per channel is reaffirmed; 2 DIMMs, 2 ranks or `C_sys = 12` are not
+  evaluated. 2 ranks or 2 DIMMs per
   channel are not claimed (condition C1); validation V3 is not run.
 - [P] Work slice: instances are (request, KV head) of one layer. The
   simulated channel holds `H_kv/C_sys` KV heads x all `B` requests:
@@ -50,11 +52,14 @@ from the stage-1 host-kernel measurement (`experiments/host_kernels/`,
   (`n_inst = B*H_kv/C_sys`; load label `Cap`, run as the fixed batch
   `B<B>`). The other layers' KV caches are resident and idle: they cost
   capacity, not time. Background and refresh already cover the whole DIMM.
-- Weights: §5 reads the weight slice from the same channel analytically;
-  their *storage* is not placed in the DIMMs by default (reserved fraction 0
-  [A]). With nominal weights at 1 B/parameter in the DIMMs, gpt3-6.7b and
-  llama3.1-8b keep 88–90% of `B_max` and llama3.1-70b does not fit at all
-  (results report §11); it is analysed but not simulated at capacity.
+- Weights: [U] (2026-11-25) model weights live in separate memory; the
+  PuD DIMMs hold KV caches only. The §5 weight phases are kept unchanged as
+  the analytical model of reading them (time `bytes/(eta_mem*BW_peak)` per
+  channel slice and the offline DRAM energy `host_traffic_dram_analytical`),
+  i.e. the separate memory is modeled as DDR4-2400-class bandwidth and energy
+  per slice, identically for both systems; the weights take no capacity in
+  the PuD DIMMs.
+- [U] (2026-11-25) llama3.1-70b is excluded from the evaluation for now.
 - Comparison rule: PuD and processor-only are compared at **equal batch**
   (the processor-only baseline at the PuD point's `B`). Separately, each
   system is also reported at its **own capacity-limited batch**: the
@@ -551,8 +556,9 @@ Evidence
 
 Open issues
 
-- Host power, `C_sys`, `eta_mem`, weight precision and the 70B batch are
-  assumptions. The host compute rates are calibrated on one machine
+- Host power, `C_sys`, `eta_mem` and weight precision are assumptions. The
+  separate weight memory is modeled with the DDR4 channel's bandwidth and
+  energy constants; its actual technology is not decided. The host compute rates are calibrated on one machine
   (shared, BIOS power settings not observable) and paired with a simulated
   memory system it does not have; no DDR4-era socket was measured, so the
   slow end of the rate axis is a sensitivity, not data.

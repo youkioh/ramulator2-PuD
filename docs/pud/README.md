@@ -99,11 +99,11 @@ energy and end-to-end snapshots are:
 - [corrected FP8 arithmetic cost](references/investigations/2026-11-20-fp8-corrected-arithmetic-cost.md)
   (opt-in corrected FP8 ADD/MUL levels; exploration, not a decision)
 - [e2e attention latency/energy results](references/investigations/2026-11-20-e2e-attention-energy-results.md)
-  (Phase-5 sweep, regenerated with the calibrated host model: `k = 1` vs
-  PAGE `k`, (d,u) decomposition, energy, peak power, host-rate break-even,
-  validations; §11: whole-DRAM KV capacity and the capacity-derived-batch
-  evaluation on the 512-row geometry; data and scripts in
-  `experiments/pud_e2e_results/`)
+  (headline §11: gpt3-6.7b and llama3.1-8b at the capacity-derived batch on
+  the 512-row geometry, weights in separate memory: capacity, `k` gain,
+  PuD vs processor-only, host-rate/SALP/transposition/format sensitivities,
+  K/V placement; §5–§10: the slides-batch, 1,024-row lighter-load regime;
+  data and scripts in `experiments/pud_e2e_results/`)
 - [host-compute measurement methodology](references/investigations/2026-11-24-host-compute-measurement-methodology.md)
   (2026-11-24: precedent, soundness review, and the stage-1 host-kernel
   measurement on the EPYC 9335; data in `experiments/host_kernels/`)

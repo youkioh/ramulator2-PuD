@@ -1,7 +1,8 @@
-# End-to-end PuD attention on one DDR4 channel: latency, energy, and what `k` buys
+# End-to-end PuD attention on DDR4 at capacity-derived batch: latency, energy, and what `k` buys
 
-Investigation date: 2026-11-20. Branch `feature/pud-energy-e2e` (Phase 5 of
-the [energy/e2e plan](../../plans/completed/pud-energy-e2e-implementation-plan.md)).
+Investigation date: 2026-11-20, headline revised 2026-11-25. Branch
+`feature/pud-energy-e2e` (Phase 5 of the
+[energy/e2e plan](../../plans/completed/pud-energy-e2e-implementation-plan.md)).
 This is a results snapshot, not a decision. The modeling choices it relies on
 are the three Proposed decisions
 ([workload](../../decisions/pud-fullrow-salp-du-workload.md) **W**,
@@ -9,22 +10,27 @@ are the three Proposed decisions
 [e2e host model](../../decisions/pud-e2e-attention-host-model.md) **H**).
 
 > **Provenance.** Every number, CSV and figure is from `MODEL_VERSION
-> phase5-3` (regenerated 2026-11-24): energy default `n_energy_fraction =
-> 0.88` (E §2) and the calibrated host model (H §10 "Host-compute
-> calibration": measured in-cache host rates, 15 µs dispatch per host phase,
-> measured processor-only dot products, strict `sum` composition). The
-> phase-5 assumed host model appears only in §5.6, re-simulated with the same
-> simulator and energy default.
+> phase5-3`: energy default `n_energy_fraction = 0.88` (E §2) and the
+> calibrated host model (H §10 "Host-compute calibration": measured
+> in-cache host rates, 15 µs dispatch per host phase, measured
+> processor-only dot products, strict `sum` composition), the modeled host
+> being a measured EPYC 9335 core complex on a hypothetical pairing with the
+> simulated DDR4 memory (calibrated host model, not a measured end-to-end
+> time).
 >
-> **Geometry and load (2026-11-25).** §1–§10 are fixed-batch results (W §9
-> loads F1/F4/F16) on the 1,024-row v1 profile with Score and Context in one
-> subarray, and do not account for memory capacity. §11 adds the whole-DRAM
-> KV capacity model and the capacity-derived-batch evaluation on the
-> 512-row r512 profile (W §10a, user decision), with Score and Context in
-> separate subarrays. At fixed batch the two geometries give identical step
-> time and energy (§11.1), so §1–§10 numbers hold for 512 rows where the
-> point is feasible; §11.4 marks the published points that are
-> capacity-infeasible.
+> **Headline regime (§11, 2026-11-25).** gpt3-6.7b and llama3.1-8b at the
+> capacity-derived batch: every layer's KV cache resident in the 8 one-rank
+> 8Gb x8 DIMMs (one per channel), model weights in separate memory, 512 rows
+> per subarray (r512 profile, Score and Context in separate subarrays, W
+> §10a). llama3.1-70b is excluded at the user's direction (2026-11-25); its
+> earlier fixed-batch numbers remain in `data/` under the phase5-3 model.
+>
+> **Lighter-load regime (§5–§10).** The earlier results at the slides' batch
+> (W §9 loads F1/F4/F16 = 16/64/256 instances per channel) on the 1,024-row
+> v1 profile, without a capacity check. At fixed batch the 512- and
+> 1,024-row geometries give identical step time and energy (§11.1); §11.4
+> marks the published points that do not fit. The phase-5 assumed host model
+> appears only in §5.6.
 
 Evidence labels:
 
@@ -33,7 +39,7 @@ Evidence labels:
   (CSV in `data/`, figures in `fig/`). Every number in a table is a column of
   those CSVs or a ratio of two.
 - **Assumption [A]**: a configurable modeling value (table in §2). Results
-  depend on it; §8 varies the ones that could flip a conclusion.
+  depend on it; §8 and §11.7 vary the ones that could flip a conclusion.
 - **Calibrated [M]**: a host-model value derived from the stage-1 kernel
   measurement (`experiments/host_kernels/`): a calibrated rate on a
   hypothetical EPYC 9335 + simulated DDR4-2400 pairing, not a measured
@@ -42,101 +48,76 @@ Evidence labels:
 
 ## 1. Summary
 
-**Capacity-derived batch (§11; 512-row geometry, all layers' KV resident,
-`shared-io` packing [P]).** The batch of §1–§10 came from the slides and
-ignored capacity; the other layers' KV caches were stored nowhere.
+**Headline: capacity-derived batch (§11).** gpt3-6.7b (MHA) and
+llama3.1-8b (GQA, `G = 4`), all layers' KV caches resident, weights in
+separate memory, 512 rows per subarray, `shared-io` packing (W §10a [P]),
+FP8 E4M3.
 
-- The 8 DIMMs hold `B_max` = 64–112 (gpt3-6.7b), 256–448 (llama3.1-8b),
-  102–182 (llama3.1-70b, KV only) requests depending on `(d,u)`: 16–28x the
-  slides' batch for gpt3-6.7b and llama3.1-8b, 6–11x the assumed 70B batch. Processor-only (horizontal KV) holds 128 / 512 / 204.
-  The layout as implemented (one instance per column) would hold only
-  2–64 / 8–256 / 3–102: under it the published F16 points with
-  `d*u <= 16`, including the GPT-3 PuD-faster `(4,4)` point, do not fit.
-- llama3.1-70b F16 (`B = 256`) fits under no layout, and with its weights in
-  the same DIMMs 70B fits at no batch; it was not re-simulated (stop rule,
-  §11.6).
-- At the capacity-derived batch `k` matters for every shape: the best
-  `k >= 8` point delivers 2.03–2.08x the throughput of the best `k = 1`
-  point (F1: <= 2%). The best point is the mid-capacity `(4,4)` at `k >= 8`,
-  not the largest batch.
-- gpt3-6.7b: PuD is 1.42–1.43x faster than processor-only at equal batch
-  (`B = 96`, `k = 8, 16`; `k = 1`: 0.71x) and delivers 1.41x the processor's
-  throughput at the processor's own larger batch (128); 1.60x layer+host
-  GFLOPS/J. llama3.1-8b: at most 0.39x (equal batch and own capacity), 0.44x
-  GFLOPS/J.
-- Peak power per DIMM reaches 8.8–9.8 W (3.5–3.9x IDD7) at those `k`.
-
-Items 1–7 below are the fixed-batch, 1,024-row results (unchanged numbers;
-item 3's "nothing at the W §9 load" is a statement about a load 16–28x below
-capacity, and its GPT-3 F16 point needs the `shared-io` packing to fit).
-
-What the host calibration changed (§5.6, §5.7): every step got 1.4–4.9% slower,
-because the measured FP8 accumulation is slower than the assumed rate and
-every host phase now pays a 15 µs dispatch. The processor-only baseline got
-10–23% slower, because its dot products are now charged at measured kernel
-rates instead of zero. So every PuD/processor-only ratio moved toward PuD, by
-5–22%. No best `(d,u)` changed at `k <= 16`. One new best point at F16
-`k = 2` comes from a grid-coverage fix, not from the calibration (§10). No
-`k = 1` conclusion flips. The one PuD-faster case got stronger, and it holds
-across the whole host-rate axis.
-
-1. **Without DRAM circuit changes (`k = 1`, full-row PRADA), PuD attention is
-   slower than processor-only execution for every shape and load.** The best
-   `(d,u)` per shape takes 1.29x (GPT-3 6.7B GEMV), 4.03x (Llama 3.1 8B GQA)
-   and 4.37x (Llama 3.1 70B GQA) the simulated processor-only step time at the
-   W §9 load. At 4x the load it takes 1.34x–7.0x, and at 16x 1.40x–9.0x
-   (§5.1, §5.2). This holds under both compositions, from compute = 0 and
-   128x the calibrated host rates down to 0.1x (`sum`) / 0.05x (`max`) of
-   them. Only a host 11x or more slower than calibrated flips any `k = 1`
-   point (§5.7). Verified (run).
-2. **The limit is host-side data movement, not PuD compute.** At the best
-   `k = 1` points PuD compute is 12–18% of the step. Partial-sum readback,
-   host input writes and host accumulation are 47–71%. Without in-DRAM
-   reduction, the read-back bytes are `G*128*L*(1/d_s + 1/d_c)` per instance,
-   i.e. `G*(1/d_s+1/d_c)/2` times the K+V bytes a processor reads. `d = 1`
-   (the only `d` whose PuD time is small) reads back `G` times K+V. Verified
-   (run) + Inferred.
-3. **What `k` buys depends on whether the 16 Banks already supply the
-   row-set parallelism.** At the W §9 load the best `k = 1` layout already has
-   one row-set per Bank. There `k > 1` gains at most 2%, and `k >= 8` loses.
-   At 4x the load `k` keeps `d = 2` with one row-set per Bank: 1.13–1.16x
-   (`k = 2`) to 1.16–1.19x (`k = 4..16`). At 16x the load (256 instances)
-   `k = 4..16` gains 1.70–1.81x. The GEMV then runs **1.21–1.25x faster than
-   processor-only** (`k >= 4`; previously 1.10–1.14x). The GQA shapes stay
-   >= 2.9x slower. `k64-ideal` is worse than `k = 16` at every load. The
-   `k`-gain table is unchanged by the calibration within 0.02x (§5.6).
+1. **Capacity sets the batch.** The 8 DIMMs hold `B_max` = 64–112
+   (gpt3-6.7b) and 256–448 (llama3.1-8b) requests depending on `(d,u)`,
+   16–28x the slides' batch; the processor-only horizontal layout holds
+   128 / 512. The layout as implemented (one instance per column, rows
+   above it unused) would hold only 2–64 / 8–256, and under it the
+   slides-batch F16 points with `d*u <= 16`, including the GPT-3 PuD-faster
+   point, do not fit (§11.3, §11.4). Verified (computed).
+2. **`k` matters at capacity.** The best `k >= 8` point delivers 2.03–2.08x
+   the throughput of the best `k = 1` point (slides batch F1: <= 2%);
+   `k = 8` gets 99% of `k = 16`. The best point is the mid-capacity `(4,4)`
+   (`B = 96` / 384), not the largest batch: small `d*u` holds more requests
+   but is readback-bound, `d*u = 32` steps fastest but holds fewer (§11.5).
    Verified (run).
-4. **Where the host-side cost overtakes.** For a fixed `k`, the PuD term
-   falls with `d*u`. The read-back term rises as `1/d`, writes as `1/u`, and
-   host accumulation as `1/d`. Every best point sits where one more halving
-   of `d` or `u` would add more readback/write time than it removes PuD
-   time. In this model readout volume is set by `d`, not by `k`: `k` only
-   makes a smaller `(d,u)` affordable in PuD time. Verified (run) + Inferred.
-5. **Energy.** PuD DRAM energy per step is 5.5x (llama3.1-8b) the
-   processor-only DRAM energy at the W §9 load. It is dominated by I/O (41%,
-   mostly read-back) and by background over the longer step. With host
-   power, layer FLOPS/J is 3.32 vs 12.00 GFLOPS/J (processor-only; before:
-   3.43 vs 13.71). The GEMV is now ahead in layer+host FLOPS/J at 4x the load
-   with `k >= 4`: 6.19–6.22 vs 5.90, where it was at parity under the
-   phase-5 host model (6.41 vs 6.49 at `k = 8`). At 16x the load with `k = 16` it is 10.57 vs 6.99 (1.51x; before
-   1.40x). Host energy is modeled duration × assumed power. Verified (run).
-6. **Peak power** in the tFAW window reaches 4.3–4.8 W per DIMM at `k = 1`.
-   That is 1.72–1.90x the IDD7 envelope and 3.1–3.5x the tFAW envelope. The
-   processor-only read stream itself peaks at 3.9 W. `k = 4` lowers the peak
-   to 3.9 W at F1. At F16 it rises to 6.1–7.1 W at `k = 4..16` (2.5–2.8x
-   IDD7).
-7. **The host-model calibration is not what limits PuD.** Under `sum`
-   (strict phases), host compute plus dispatch is 9–10% of the best `k = 1`
-   PuD step. Under the accumulate-on-arrival `max` it is hidden behind the
-   read-back. A naive
-   (scalar) processor-only kernel would make every PuD point look 1.3–1.8x
-   *faster* (§8), so the optimised baseline kernels are what keep the
-   comparison fair.
+3. **GPT-3 6.7B: PuD is faster with PAGE-style `k`; GQA is not.** At equal
+   batch gpt3-6.7b runs 1.42–1.43x faster than processor-only at `k = 8, 16`
+   (9.1 vs 13.0 ms per step at `B = 96`; `k = 4` 1.10x; `k = 1` 0.71x), and
+   delivers 1.41x the processor's throughput at the processor's own larger
+   batch (128); layer+host GFLOPS/J 11.43 vs 7.14. llama3.1-8b reaches at
+   most 0.39x (equal batch and own capacity) and 0.44x the GFLOPS/J: the
+   partial-sum readback (`G*128*L/d` per query) and input writes dominate.
+   Verified (run).
+4. **Robustness (§11.7, §11.8).** The GPT-3 `k >= 8` advantage holds across
+   the whole host-rate axis under both compositions (1.35–1.81x `sum`,
+   1.19–1.36x `max`, compute 0 to 0.125x of the calibrated host), with a
+   10-CK SALP edge penalty (1.30x) and with CPU transposition of the
+   read-back (1.30–1.31x). `k = 4` is marginal (1.03x under `max`; 0.97x at
+   10 CK). GQA stays at <= 0.57x everywhere. INT8, E5M2 and the corrected
+   FP8 keep every conclusion (GPT-3 1.42–1.58x at `k = 8`; llama3.1-8b
+   <= 0.43x). Verified (run); recomposition validated within 0.04%.
+5. **Peak power** per DIMM reaches 8.8–9.8 W at `k = 8, 16` (3.5–3.9x the
+   IDD7 envelope; no power cap is modeled), 4.4 W at `k = 1`.
+6. **K and V do not need to share a subarray** (§11.6): nothing in DRAM
+   couples Score and Context; co-location was a layout convenience. Placing
+   them independently changes nothing measurable, and independent Score and
+   Context `(d,u)` do not beat the uniform `(4,4)` (screened, 6–7% below).
+7. **The limit is still host-side data movement without in-DRAM
+   reduction**: at the best points readback + writes + host accumulation are
+   66% (gpt3) and 70% (8B) of the step, PuD compute 27–29%.
+
+**Lighter-load regime (slides batch, 1,024 rows, §5–§10).** At 16–256
+instances per channel, without a capacity check:
+
+- Without DRAM circuit changes (`k = 1`) PuD is slower than processor-only
+  for both shapes and every load: 1.29x (GPT-3) / 4.03x (Llama 3.1 8B) the
+  simulated processor-only time at F1, 1.34x / 4.8x at F4, 1.40x / 5.2x at
+  F16, robust to the host rate down to 0.1x of calibrated (§5.1, §5.7).
+- PuD compute is 12–18% of the best `k = 1` step; readback, writes and host
+  accumulation 47–71% (§5.2).
+- `k` gains <= 2% at F1, 1.16–1.19x at F4 and 1.70–1.81x at F16, where the
+  GPT-3 GEMV becomes 1.21–1.25x faster than processor-only (`k >= 4`); GQA
+  stays >= 2.9x slower (§5.2).
+- Energy: PuD layer+host 3.32 vs 12.00 GFLOPS/J (llama3.1-8b F1); the GEMV
+  is ahead at F16 `k = 16` (10.57 vs 6.99). Peak 4.3–4.6 W per DIMM at
+  `k = 1` (1.72–1.85x IDD7) (§5.3).
+- Calibration, formats and corrected FP8 change the step by <= 9% and no
+  conclusion (§5.4–§5.6); a naive processor-only kernel would be a strawman
+  (§8).
 
 ## 2. Setup and assumptions
 
-One DDR4-2400R channel, one 8Gb x8 1-rank DIMM (`DDR4_PuD_Movement`,
-`MIMDRAM_DDR4_8Gb_x8_v1`), FRFCFS, Open row, RoBaRaCoCh, `AllBank` refresh,
+Headline (§11): `MIMDRAM_DDR4_8Gb_x8_r512_v1` (512 rows/subarray, Score and
+Context in separate subarrays), batch `B = B_max(shape, d, u)` with all
+layers resident and weights in separate memory ([U]); otherwise as below.
+Lighter-load regime (§5–§10): one DDR4-2400R channel, one 8Gb x8 1-rank DIMM
+(`DDR4_PuD_Movement`, `MIMDRAM_DDR4_8Gb_x8_v1`), FRFCFS, Open row, RoBaRaCoCh, `AllBank` refresh,
 `write_completion_delay = true`, `pud_subarray_set_max = 16` (`k = 64` with
 the ideal flag, labeled `k64-ideal`). One decode step of one attention layer,
 phases strictly sequential (H §6). Formats FP8 E4M3 (primary), INT8, FP8 E5M2;
@@ -146,9 +127,12 @@ adder.
 
 | Parameter | Value | Label | Effect |
 | --- | --- | --- | --- |
-| `C_sys` (channels; sets `n_inst = B*H_kv/C_sys`) | 8 | [A] | 16 instances/channel at W §9 |
-| Shapes (H_q, H_kv, G, d_model, L, B) | W §9 (70B `B = 16` [A]) | [U]/[A] | |
+| `C_sys` (channels, one 1-rank DIMM each; `n_inst = B*H_kv/C_sys`) | 8 | [A]; 1 DIMM/ch [U] | 16 instances/channel at W §9 |
+| Shapes (H_q, H_kv, G, d_model, L, B) | W §9: gpt3-6.7b, llama3.1-8b (llama3.1-70b excluded, [U] 2026-11-25) | [U] | |
 | Loads | F1 = W §9; F4/F16 = batch x4/x16; L8192 | Phase 5 | §5.2 |
+| Capacity-derived batch | `B_max(shape, d, u)`, all layers resident (32), `shared-io` packing | [P] W §10a | §11 |
+| Model weights | separate memory, not in the PuD DIMMs; H §5 read time/energy kept | [U] | §11 |
+| Rows per subarray | 512 (§11) / 1,024 (§5–§10) | [U] / phase 5 | §11.1 |
 | `BW_peak` | 19.2 GB/s | [P] | analytical baseline, cross-check |
 | `eta_mem` (host weight phases) | 0.85 | [A] | §8 |
 | weights / activations | 1 B / 1 B | [A] | host phases |
@@ -228,7 +212,10 @@ ACT/PRE per 16 bursts, which the IDD4 rule does not contain.
   after the fix is identical to before it. Recorded in H §10. All results
   below use the fixed frontend (since `MODEL_VERSION phase5-1`; these results are `phase5-3`).
 
-## 5. Results
+## 5. Results at the slides batch (lighter-load regime, 1,024 rows)
+
+W §9 loads (F1/F4/F16 = 16/64/256 instances per channel), v1 profile, no
+capacity check; the headline capacity-derived results are §11.
 
 ### 5.1 Best `k = 1` vs processor-only, and the October slides (F1, FP8 E4M3, L0)
 
@@ -236,7 +223,6 @@ ACT/PRE per 16 bursts, which the IDD4 rule does not contain.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | gpt3-6.7b | (1,4) | 1,389 | 169 | 460 | 83 | 116 | 561 | 1,079 | 875 | 1.29x | 1.59x |
 | llama3.1-8b | (1,4) | 3,684 | 677 | 1,840 | 330 | 462 | 375 | 914 | 714 | 4.03x | 5.16x |
-| llama3.1-70b | (1,4) | 7,840 | 1,357 | 3,679 | 661 | 923 | 1,220 | 1,794 | 1,427 | 4.37x | 5.49x |
 
 The named O10 points at `k = 1`:
 
@@ -246,8 +232,6 @@ The named O10 points at `k = 1`:
 | gpt3-6.7b | (8,4) | 6,342 | 5,529 | 241 | 7.25x | 3.15 | 2 |
 | llama3.1-8b | (4,8) | 21,052 | 19,654 | 941 | 29.50x | 12.59 | 2 |
 | llama3.1-8b | (8,4) | 23,508 | 22,121 | 971 | 32.94x | 12.59 | 2 |
-| llama3.1-70b | (4,8) | 42,569 | 39,307 | 1,879 | 29.83x | 25.17 | 2 |
-| llama3.1-70b | (8,4) | 47,469 | 44,241 | 1,928 | 33.27x | 25.17 | 2 |
 
 Comparison with the October deck (O10 p.21–28, [slides report](2026-11-20-e2e-attention-requirements-from-slides.md) §1.4, §4):
 
@@ -293,8 +277,8 @@ accumulation" slice is its dot products.
 | k16-page-decoder | (1,2) | 2 | 1 | 3,885 | 304 | 1,909 | 330 | 966 | 375 | 8% | 83% | 0.95x | 0.235 |
 | k64-ideal | (1,4) | 1 | 1 | 4,987 | 607 | 2,927 | 330 | 748 | 375 | 12% | 80% | 0.74x | 0.183 |
 
-gpt3-6.7b and llama3.1-70b show the same pattern: the best `k` gain is
-1.01x / 1.02x at `k = 4`, and `k64-ideal` is 0.81x / 0.75x.
+gpt3-6.7b shows the same pattern: the best `k` gain is 1.01x at `k = 4`,
+and `k64-ideal` is 0.81x.
 
 **F4 (64 instances; `L = 8192` at 16 instances gives the same numbers within
 0.2%) — llama3.1-8b**
@@ -309,8 +293,7 @@ gpt3-6.7b and llama3.1-70b show the same pattern: the best `k` gain is
 | k64-ideal | (2,1) | 2 | 1 | 13,484 | 919 | 3,824 | 658 | 7,680 | 403 | 7% | 90% | 0.91x | 0.190 |
 
 gpt3-6.7b F4: best `k = 1` `(1,16)` 3,530 µs, best `k = 8` `(2,4)` 3,037 µs
-(1.16x; 0.868 of processor-only). llama3.1-70b F4: 24,964 → 21,012 µs
-(1.19x; 0.170).
+(1.16x; 0.868 of processor-only).
 
 **F16 (256 instances; grid restricted to `d*u <= 16`, `(2,16)`, and
 `(4,8)`/`(8,4)` at `k <= 2`, see §10) — llama3.1-8b** (processor-only
@@ -336,16 +319,12 @@ gpt3-6.7b F4: best `k = 1` `(1,16)` 3,530 µs, best `k = 8` `(2,4)` 3,037 µs
 | k16-page-decoder | (4,4) | 4 | 1 | 7,076 | 2,460 | 1,840 | 326 | 1,854 | 596 | 35% | 57% | 1.76x | 1.254 |
 | k64-ideal | (2,4) | 2 | 1 | 8,126 | 920 | 3,937 | 658 | 2,015 | 596 | 11% | 81% | 1.53x | 1.092 |
 
-llama3.1-70b F16: `k = 1` `(1,16)` 96,144 µs (0.111 of processor-only),
-`k = 16` `(4,4)` 53,271 µs (1.80x; 0.201), `k64-ideal` `(4,2)` 61,587 µs.
-
 F16 energy (best `k = 1` / best `k = 16`, `data/grid-e4m3-F16.csv`):
-layer+host GFLOPS/J is gpt3 5.76 / **10.57** (processor 6.99), llama3.1-8b
-4.21 / 8.04 (19.10), and llama3.1-70b 6.59 / 12.50 (51.70). The GEMV at
+layer+host GFLOPS/J is gpt3 5.76 / **10.57** (processor 6.99) and
+llama3.1-8b 4.21 / 8.04 (19.10). The GEMV at
 `k = 16` uses slightly less DRAM energy than processor-only (23.8 vs 24.3 mJ
 per step and channel) and about 0.6x the host energy (shorter step). At
-`k = 16` the GQA shapes use 3.9x (8B) and 7.5x (70B) the processor's DRAM
-energy.
+`k = 16` the GQA shape uses 3.9x the processor's DRAM energy.
 
 At F16 every `k = 1` layout needs 4 (`d*u <= 16`) or 2 (`d*u = 32`)
 sequential row-sets per Bank, so `k = 1` picks `d = 1`, with 7.4 ms (GEMV) / 29.4 ms (8B) of readback. `k = 2`
@@ -355,7 +334,7 @@ removes the serialization for `(4,4)`: readback falls 4x, PuD stays at the
 (command-bus relief, bus 0.72 → 0.25). This is the regime where `k` is the
 only source of parallel columns. It is where the **GEMV becomes 1.21–1.25x
 faster than processor-only** (and 1.51x better in layer+host FLOPS/J at
-`k = 16`). For GQA it remains 2.9–3.0x (8B) and 5.0–5.2x (70B) slower. Beyond
+`k = 16`). For GQA it remains 2.9–3.0x slower. Beyond
 `k = 16` (`k64-ideal`) the work packs into 2 Banks: readback and writes rise,
 and transfers lose Bank parallelism. The cost: the tFAW-window peak per DIMM
 rises with `k` under the primary energy rule (4.3–4.7 W at `k = 1`, 6.1–6.2 W
@@ -390,13 +369,9 @@ Energy per step and channel (µJ); FLOPS/J per channel; powers per DIMM.
 | gpt3-6.7b | k4-page-decoder (1,4) | 2,445.4 | 164.5 | 948.3 | 634.2 | 23,835.6 | 1,769.8 | 20,227.7 | 6.86 | 3.054 | 3.619 | 1,782 | 3,862 | 1.54 | 2.80 | 3,585 | 0.124 | 0.241 |
 | llama3.1-8b | k1-prada (1,4) | 9,331.5 | 1,048.0 | 3,792.0 | 1,854.2 | 60,616.9 | 1,690.9 | 17,140.3 | 7.19 | 3.322 | 11.996 | 2,533 | 4,636 | 1.85 | 3.36 | 3,669 | 0.286 | 0.738 |
 | llama3.1-8b | k4-page-decoder (1,4) | 8,889.2 | 658.2 | 3,792.0 | 1,824.5 | 60,203.1 | 1,690.9 | 17,140.3 | 7.55 | 3.363 | 11.996 | 2,458 | 3,862 | 1.54 | 2.80 | 3,585 | 0.188 | 0.242 |
-| llama3.1-70b | k1-prada (1,4) | 18,882.2 | 2,096.1 | 7,583.7 | 3,883.0 | 130,029.0 | 2,105.2 | 33,637.2 | 7.11 | 4.870 | 19.213 | 2,409 | 4,769 | 1.90 | 3.46 | 3,674 | 0.269 | 0.735 |
-| llama3.1-70b | k4-page-decoder (1,4) | 18,000.5 | 1,316.4 | 7,583.7 | 3,826.2 | 129,202.0 | 2,105.2 | 33,637.2 | 7.46 | 4.925 | 19.213 | 2,337 | 3,871 | 1.54 | 2.81 | 3,590 | 0.177 | 0.242 |
 
 F4 (best `k = 1` `(1,16)` / best `k = 8` `(2,4)`): layer+host GFLOPS/J is
-gpt3 4.99 / 6.22 (proc 5.90), llama3.1-8b 4.11 / 5.34 (proc 17.08), and
-llama3.1-70b 6.31 / 8.16 (proc 38.64). DRAM energy is 1.2–9.6x the
-processor-only DRAM energy.
+gpt3 4.99 / 6.22 (proc 5.90) and llama3.1-8b 4.11 / 5.34 (proc 17.08).
 
 - *Scopes.* `core` = simulated DRAM energy; `layer` adds the analytical DRAM
   energy of the host weight traffic; `*_with_host` adds `E_host` (H §8). Host
@@ -414,15 +389,15 @@ processor-only DRAM energy.
   requests of llama3.1-8b F1 `k = 1` is 157 µJ, vs the plugin's 1,048 µJ PuD
   dynamic (6.7x, the known IDD-vs-CACTI gap, E §9). The conclusions of §5.3
   do not depend on PuD dynamic energy, which is 10–11% of DRAM energy.
-- *Peak power.* At `k = 1` the tFAW-window peak per DIMM is 4.3–4.8 W
-  (1.72–1.90x IDD7, 3.1–3.5x the tFAW envelope); the 1 µs window peak is
+- *Peak power.* At `k = 1` the tFAW-window peak per DIMM is 4.3–4.6 W
+  (1.72–1.85x IDD7, 3.1–3.4x the tFAW envelope); the 1 µs window peak is
   3.7 W. The processor-only baseline peaks at 3.9 W (tFAW) in its read
   streams. That is also above IDD7, because the peak includes I/O energy
   (`E_IO = 5.79 nJ/burst`), which the IDD envelopes exclude. System peak
-  (lockstep bound) is 185–188 W for `C_sys = 8` plus 150 W host. Under the
+  (lockstep bound) is 185–187 W for `C_sys = 8` plus 150 W host. Under the
   linear-`k` upper bound the `k = 16` peak is 6.6 W and `k64-ideal` 12.7 W
   (5.0x IDD7). No power cap is modeled (E §1).
-- *Average power.* DIMM 1.8–2.5 W; system 154–159 W with host, 22 W
+- *Average power.* DIMM 1.8–2.5 W; system 154–160 W with host, 22 W
   without (8 DIMMs).
 
 ### 5.4 Corrected FP8 (opt-in `l3-ftz`, optimized adder) vs L0
@@ -435,9 +410,6 @@ processor-only DRAM energy.
 | llama3.1-8b | 1 | (1,4) 3,684 | (1,4) 4,004 | 1.09x | 1.47x | 1.07x |
 | llama3.1-8b | 4 | (1,4) 3,616 | (1,4) 3,909 | 1.08x | 1.48x | 1.06x |
 | llama3.1-8b | 16 | (1,2) 3,885 | (1,2) 4,033 | 1.04x | 1.48x | 1.04x |
-| llama3.1-70b | 1 | (1,4) 7,840 | (1,4) 8,482 | 1.08x | 1.47x | 1.07x |
-| llama3.1-70b | 4 | (1,4) 7,701 | (1,4) 8,286 | 1.08x | 1.48x | 1.06x |
-| llama3.1-70b | 16 | (1,2) 8,240 | (1,2) 8,530 | 1.04x | 1.48x | 1.03x |
 
 At `d = 1` the programs contain only MULs, so the corrected MUL (482 vs 318
 primitives) sets the 1.47x PuD time. The corrected optimized ADD is cheaper
@@ -454,7 +426,6 @@ not change any conclusion.
 | --- | --- | --- | --- | --- |
 | gpt3-6.7b | (1,4) 1,389 / k4 (1,4) 1,373 | (2,2) 1,387 / k4 (2,2) 1,351 | (1,4) 1,391 / k4 (1,4) 1,374 | (1,4) 1,469 / k4 (1,4) 1,445 |
 | llama3.1-8b | (1,4) 3,684 / k4 (1,4) 3,616 | (2,2) 3,681 / k4 (2,2) 3,534 | (1,4) 3,689 / k4 (1,4) 3,623 | (1,4) 4,004 / k4 (1,4) 3,909 |
-| llama3.1-70b | (1,4) 7,840 / k4 (1,4) 7,701 | (2,2) 7,824 / k4 (2,2) 7,534 | (1,4) 7,846 / k4 (1,4) 7,713 | (1,4) 8,482 / k4 (1,4) 8,286 |
 
 INT8 is now level with E4M3 at `k = 1` (within 0.2%) and 1.6–2.3% faster at
 `k = 4`. Before the calibration it was 1–4% slower. Its bit-serial MUL is 612
@@ -488,12 +459,6 @@ were not simulated then. Rows: `k = 1` and the best
 | llama3.1-8b | F4 | 8 | (2,4) 10,070 | 2,185 | 0.217 | (2,4) 10,272 | 2,560 | 0.249 | 1.020 | 5.47 / 19.65 | 5.34 / 17.08 |
 | llama3.1-8b | F16 | 1 | (1,16) 46,606 | 7,776 | 0.167 | (1,16) 47,847 | 9,140 | 0.191 | 1.027 | 4.33 / 22.04 | 4.21 / 19.10 |
 | llama3.1-8b | F16 | 16 | (4,4) 26,004 | 7,776 | 0.299 | (4,4) 26,411 | 9,140 | 0.346 | 1.016 | 8.17 / 22.04 | 8.04 / 19.10 |
-| llama3.1-70b | F1 | 1 | (1,4) 7,644 | 1,626 | 0.213 | (1,4) 7,840 | 1,794 | 0.229 | 1.026 | 4.99 / 20.97 | 4.87 / 19.21 |
-| llama3.1-70b | F1 | 4 | (1,4) 7,508 | 1,626 | 0.217 | (1,4) 7,701 | 1,794 | 0.233 | 1.026 | 5.05 / 20.97 | 4.93 / 19.21 |
-| llama3.1-70b | F4 | 1 | (1,16) 24,323 | 3,036 | 0.125 | (1,16) 24,964 | 3,572 | 0.143 | 1.026 | 6.48 / 44.65 | 6.31 / 38.64 |
-| llama3.1-70b | F4 | 8 | (2,4) 20,649 | 3,036 | 0.147 | (2,4) 21,012 | 3,572 | 0.170 | 1.018 | 8.32 / 44.65 | 8.16 / 38.64 |
-| llama3.1-70b | F16 | 1 | (1,16) 93,725 | 8,675 | 0.093 | (1,16) 96,144 | 10,682 | 0.111 | 1.026 | 6.76 / 62.21 | 6.59 / 51.70 |
-| llama3.1-70b | F16 | 16 | (4,4) 52,513 | 8,675 | 0.165 | (4,4) 53,271 | 10,682 | 0.201 | 1.014 | 12.70 / 62.21 | 12.50 / 51.70 |
 
 | shape | load | best-k gain, phase-5 host model | best-k gain, calibrated |
 | --- | --- | --- | --- |
@@ -503,9 +468,6 @@ were not simulated then. Rows: `k = 1` and the best
 | llama3.1-8b | F1 | 1.02x (k=4 (1,4)) | 1.02x (k=4 (1,4)) |
 | llama3.1-8b | F4 | 1.18x (k=8 (2,4)) | 1.19x (k=8 (2,4)) |
 | llama3.1-8b | F16 | 1.79x (k=16 (4,4)) | 1.81x (k=16 (4,4)) |
-| llama3.1-70b | F1 | 1.02x (k=4 (1,4)) | 1.02x (k=4 (1,4)) |
-| llama3.1-70b | F4 | 1.18x (k=8 (2,4)) | 1.19x (k=8 (2,4)) |
-| llama3.1-70b | F16 | 1.78x (k=16 (4,4)) | 1.80x (k=16 (4,4)) |
 
 Host terms at the calibrated best `k = 1` points (charged µs per step):
 
@@ -513,7 +475,6 @@ Host terms at the calibrated best `k = 1` points (charged µs per step):
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | gpt3-6.7b | (1,4) | 45 | 515 | 83 | 1 | 45 | 55 | 1 |
 | llama3.1-8b | (1,4) | 45 | 325 | 330 | 5 | 45 | 77 | 5 |
-| llama3.1-70b | (1,4) | 45 | 1,165 | 661 | 10 | 45 | 112 | 10 |
 
 - The step grows 1.4–4.9%: FP8 accumulation is 0.76–0.82x the assumed rate,
   the 15 µs dispatch is charged on 3 host phases (45 µs), and softmax adds
@@ -531,13 +492,13 @@ Host terms at the calibrated best `k = 1` points (charged µs per step):
 ### 5.7 Host-rate axis and break-even (review R8)
 
 Method: `breakeven.py` recomposes the host phases of every simulated E4M3
-grid point (1,098 points in 60 (shape, load, k) cases, `k64-ideal`
+grid point (770 points in 42 (shape, load, k) cases, `k64-ideal`
 included; the summary table below uses `k <= 16`). The non-host phases keep
 their simulated durations. Under `max`, the overlapped RD durations are the
 simulated ones. Each host term is
 scaled by a factor `s` (1/128 … 128, plus compute 0), and the best `(d,u)` is
 re-chosen at every axis value. Recomposition vs re-simulation at the
-non-default host runs: 549 runs, PuD step within 0.72% (median 0.007%),
+non-default host runs: 528 runs, PuD step within 0.72% (median 0.007%),
 processor-only within 0.09%; the residual is the refresh-alignment shift.
 
 GPT-3 6.7B GEMV at 256 instances (speedup vs processor-only, simulated at
@@ -576,10 +537,10 @@ full per-case table is `data/breakeven.csv`:
 | term | rule | criterion | nearest slower/cheaper | nearest faster/costlier |
 | --- | --- | --- | --- | --- |
 | all | sum | best_du_changes | 0.354x (gpt3-6.7b F16 k1) | none |
-| all | sum | ratio_moves_5pct | 0.707x (llama3.1-70b F16 k2) | 1.68x (llama3.1-70b F16 k2) |
+| all | sum | ratio_moves_5pct | 0.595x (llama3.1-8b F16 k2) | 2x (llama3.1-8b F16 k2) |
 | all | sum | pud_faster_flips | 0.707x (gpt3-6.7b F16 k2) | none |
 | all | max | best_du_changes | 0.105x (gpt3-6.7b F1 k16) | none |
-| all | max | ratio_moves_5pct | 0.25x (llama3.1-70b F16 k1) | none |
+| all | max | ratio_moves_5pct | 0.149x (gpt3-6.7b F1 k1) | none |
 | all | max | pud_faster_flips | 0.0884x (gpt3-6.7b F16 k2) | none |
 | accumulation | sum | best_du_changes | 0.354x (gpt3-6.7b F16 k1) | none |
 | accumulation | sum | ratio_moves_5pct | 0.595x (gpt3-6.7b F16 k1) | 2x (gpt3-6.7b F16 k1) |
@@ -588,16 +549,16 @@ full per-case table is `data/breakeven.csv`:
 | accumulation | max | ratio_moves_5pct | 0.149x (gpt3-6.7b F1 k1) | none |
 | accumulation | max | pud_faster_flips | 0.105x (gpt3-6.7b F16 k4) | none |
 | softmax | sum | best_du_changes | none | none |
-| softmax | sum | ratio_moves_5pct | 0.21x (llama3.1-70b F16 k1) | none |
+| softmax | sum | ratio_moves_5pct | 0.125x (llama3.1-8b F16 k1) | none |
 | softmax | sum | pud_faster_flips | none | none |
 | softmax | max | best_du_changes | none | none |
-| softmax | max | ratio_moves_5pct | 0.25x (llama3.1-70b F16 k1) | none |
+| softmax | max | ratio_moves_5pct | 0.125x (llama3.1-8b F16 k1) | none |
 | softmax | max | pud_faster_flips | none | none |
 | baseline | sum | best_du_changes | none | none |
-| baseline | sum | ratio_moves_5pct | 0.707x (llama3.1-70b F16 k1) | 1.68x (llama3.1-70b F16 k1) |
+| baseline | sum | ratio_moves_5pct | 0.707x (llama3.1-8b F16 k1) | 1.68x (llama3.1-8b F16 k1) |
 | baseline | sum | pud_faster_flips | 0.707x (gpt3-6.7b F16 k2) | none |
 | baseline | max | best_du_changes | none | none |
-| baseline | max | ratio_moves_5pct | 0.21x (llama3.1-70b F16 k1) | none |
+| baseline | max | ratio_moves_5pct | 0.149x (llama3.1-8b F1 k1) | none |
 | baseline | max | pud_faster_flips | 0.105x (gpt3-6.7b F16 k2) | none |
 | dispatch | sum | best_du_changes | none | none |
 | dispatch | sum | ratio_moves_5pct | none | 38.1 us (llama3.1-8b F1 k1) |
@@ -612,11 +573,11 @@ Reading the table:
   (`sum`; GPT-3 F16 `k = 1` moves from `(1,16)` to `(2,16)`), or 9.5x slower
   (`max`; to `(4,8)`). It never changes for a faster host or at compute 0.
   Softmax, baseline and dispatch never change it.
-- *PuD/processor-only ratio, 5%.* The nearest is 0.71x / 1.68x of all host
-  rates under `sum` (llama3.1-70b F16 `k = 2`). Accumulation alone moves the
+- *PuD/processor-only ratio, 5%.* The nearest is 0.59x / 2x of all host
+  rates under `sum` (llama3.1-8b F16 `k = 2`). Accumulation alone moves the
   ratio 5% at 0.59x / 2x (GPT-3 F16 `k = 1`). Dispatch moves it at
   38 µs per phase (2.5x the measured sleeping-worker cost; llama3.1-8b F1).
-  Under `max` only a host >= 4x slower moves any ratio by 5%.
+  Under `max` only a host >= 6.7x slower moves any ratio by 5%.
 - *PuD-faster flips.*
   - No `k = 1` point becomes PuD-faster at any host rate >= 0.1x of
     calibrated, nor at compute 0. Under `sum` the first flip (GPT-3 F16,
@@ -629,7 +590,7 @@ Reading the table:
     PuD-faster at 0.71x of all host rates (`sum`), or with 2.8x faster
     accumulation.
 
-## 6. Validations
+## 6. Validations (slides batch)
 
 - **V1 (row-set weak scaling)**, llama3.1-8b `(4,8)` `k = 1`, 8 instances per
   row-set, 1→16 row-sets on distinct Banks: PuD time 19,643 / 19,654 /
@@ -664,7 +625,7 @@ Reading the table:
   published phase-5 step and processor-only time at the 59 re-simulated
   points the phase-5 grids contain (to the CSVs' 6 significant digits; §5.6).
 
-## 7. Where the problems are (problems exposed)
+## 7. Where the problems are (slides batch; see §11 for the capacity-derived batch)
 
 Without circuit changes (`k = 1`, full-row PRADA):
 
@@ -672,7 +633,7 @@ Without circuit changes (`k = 1`, full-row PRADA):
    reads.** Read-back volume is `G*(1/d_s+1/d_c)/2` of K+V. Small `d` keeps
    PuD fast but multiplies readback; large `d` shrinks readback, but the
    serial full-row ADD chain (E4M3 ADD = 1,331 primitives, ~70 µs)
-   dominates. For GQA (`G = 4, 8`) no `(d,u)` reaches processor-only time.
+   dominates. For GQA (`G = 4`) no `(d,u)` reaches processor-only time.
    For MHA the best `k = 1` point is 1.29x (F1), 1.34x (F4) and 1.40x (F16)
    slower.
 2. **Input replication writes** (`128*L/u` per query) are the second host
@@ -712,7 +673,7 @@ What PAGE-style `k` (decoder-only change) buys:
     IDD7) with the primary energy rule, and to 12.6 W with the linear bound.
     The timing model does not enforce this; it is a power-delivery question.
 
-## 8. Sensitivities
+## 8. Sensitivities (slides batch; capacity-derived batch: §11.7)
 
 Verified (run), `data/sensitivity.csv`, llama3.1-8b at the best points: step
 change vs default / speedup vs processor-only (sim). Host-rate scales apply to
@@ -835,10 +796,9 @@ different Bank groups) and the §3 streams give:
   admitted PAGE range.
 - **Loads beyond W §9** are modeled as larger batches with full-size weight
   phases; the cross-slice projection gather is excluded (H §5).
-- **Capacity (§11)**: §1–§10 do not check capacity; §11 does, with the
-  `shared-io` packing and the column-granular placement of W §10a (both
-  [P]), layer counts [A], weights not stored (reserved 0 [A]), and
-  llama3.1-70b not simulated at capacity.
+- **Capacity (§5–§10)**: the slides-batch results do not check capacity;
+  §11 does, with the `shared-io` packing and the column-granular placement
+  of W §10a (both [P]) and layer counts [A].
 - **F16 grid restriction**: at 256 instances the simulations of `d*u >= 32`
   need 10–30 GB each. The F16 grid covers `d*u <= 16`, `(2,16)`, and
   `(4,8)`/`(8,4)` at `k <= 2`. Before this regeneration, the H §6a predictor
@@ -852,26 +812,29 @@ different Bank groups) and the §3 streams give:
   `k >= 4`) are predicted >= 10% slower than the best; the predictor is not
   a simulation, so this restriction remains an assumption.
 
-## 11. Whole-DRAM capacity and the capacity-derived batch (2026-11-25)
+## 11. Capacity-derived evaluation (headline; 2026-11-25)
 
 > **Provenance of this section.** Geometry: r512 profile
 > (`MIMDRAM_DDR4_8Gb_x8_r512_v1`, 512 rows/subarray, 128 subarrays/Bank,
 > 8Gb x8, one rank, 8 GiB/DIMM), Score and Context in separate subarrays
 > (W §10a). Model `phase5-3`, calibrated host model, `sum` composition,
-> E4M3 L0, refresh on. Capacity: `shared-io` packing, all layers resident,
-> reserved fraction 0 [A] (weights not stored in these DIMMs). §1–§10 are the
-> 1,024-row, fixed-batch results; they are not mixed into the tables of this
-> section except where a row is labelled "1,024".
+> E4M3 L0 unless stated, refresh on. Capacity: `shared-io` packing, all
+> layers resident; model weights live in separate memory, so the PuD DIMMs
+> hold KV caches only ([U] 2026-11-25). Shapes: gpt3-6.7b and llama3.1-8b
+> (llama3.1-70b is excluded at the user's direction, 2026-11-25; its earlier
+> fixed-batch numbers remain in `data/` under the phase5-3 model). §5–§10 are
+> the slides-batch (lighter-load), 1,024-row results; they are not mixed into
+> the tables of this section except where a row is labelled "1,024".
 
-### 11.0 What §1–§10 did and did not account for
+### 11.0 What the slides-batch results (§5–§10) did and did not account for
 
 - The batch was taken from the slides (W §9), not from memory capacity, and
   the simulated channel held one layer only: 16 instances = `B*H_kv/C_sys`
-  (request, KV head) pairs of the layer being computed. The other 31 (79)
+  (request, KV head) pairs of the layer being computed. The other 31
   layers' KV caches were not stored anywhere in the simulated DIMM and no
   capacity check existed. F4/F16 multiplied the batch without one either.
 - With every layer resident, one DIMM must hold `layers * n_inst` instance
-  layers. The fixed loads use 1/32–1/80 of that, so the capacity question was
+  layers. The fixed loads use 1/32 of that, so the capacity question was
   open, not answered.
 - What residency costs: the idle layers' KV caches occupy rows but are
   neither read nor computed in a step (one layer computes at a time; layers
@@ -879,12 +842,9 @@ different Bank groups) and the §3 streams give:
   the whole DIMM. Residency does not change Bank availability for the active
   layer under the W §10a placement, which keeps the active layer's row-sets
   Bank-first.
-- Weights: the host reads the weight slice of the channel analytically from
-  the same channel (H §5), but their storage was not placed. With nominal
-  weights at 1 B/parameter in the DIMMs, gpt3-6.7b needs 9.7% and
-  llama3.1-8b 11.6% of every DIMM; llama3.1-70b needs 102% of the 8 x 8 GiB
-  system, so **Llama 3.1 70B does not fit this system at any batch** if its
-  weights share the DIMMs (§11.6).
+- Weights: [U] they live in separate memory, not in the PuD DIMMs. The
+  host's analytical weight-read time and energy (H §5) stay as before for
+  both systems.
 
 ### 11.1 Geometry: 512 rows per subarray and what the sources say
 
@@ -914,8 +874,8 @@ not a JEDEC or datasheet figure. No repository source establishes 128 x 512
 for 8Gb x8; the 512-row height is supported by the deck and by SiMRA's
 4Gb measurements, 1,024 by SiMRA's 16Gb measurement and most simulators.
 PRADA's `C_BL = 4C_C` estimate (energy-tools report) is a capacitance ratio
-and implies no row count. Verified (read: text extraction of `PPT/` and
-`Papers/` PDFs, 2026-11-25; page numbers in the deck row).
+and implies no row count. Verified (read); full extraction in W §10a
+Evidence.
 
 *Layout at 512 rows.* The combined Score+Context column of §7 does not fit
 for `d*u >= 32` (E4M3 `(4,8)` needs 744 rows). Score and Context therefore
@@ -939,8 +899,8 @@ timing or energy result; it acts only through capacity and the feasible
 4Gb x8 chip (4 GiB DIMM): every `B_max` below halves (table column
 "4Gb x8"). Ramulator2 has a `DDR4_4Gb_x8` organization preset (32K rows per
 Bank), but there is no 4Gb PuD placement profile and no 4Gb IDD constant set
-in the repository (the energy preset is Micron 8Gb Rev H; no 4Gb datasheet
-is in `Papers/`). Not implemented.
+in the repository (the energy preset is Micron 8Gb Rev H; the only 4Gb IDD
+values are second-hand in a PipeDRAM source comment). Not implemented.
 
 ### 11.2 Capacity model
 
@@ -977,34 +937,33 @@ rows `C+T+b*(d+u+2)` and the band height `b*d*u`.
 ### 11.3 Capacity per shape and `(d,u)` (E4M3 L0, all layers resident)
 
 `B_max` is over the whole 8-DIMM system; `n_inst` per channel and layer.
-The cell shares are of the whole DIMM at `B_max`. "Weights in DIMMs" reserves
-the nominal weights (1 B/parameter); the other columns are the same model
-under another geometry or packing (`data/capacity.csv`).
+The cell shares are of the whole DIMM at `B_max`; the last columns are the
+same model under another geometry or packing (`data/capacity.csv`).
 
 **llama3.1-8b** (32 layers, `H_kv = 8`: `B = n_inst`):
 
-| (d,u) | rows/kind (512) | bands/subarray | n_inst/channel | B_max (8 ch) | K/V payload share | replicas / PS / workspace / unusable | B_max, weights in DIMMs | 512 combined | 1024 combined (shared-io) | 1024 as implemented (column) | 512 private-io | 4Gb x8 (512 x 64) |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| (1,1) | 64 | 57 | 256 | 256 | 0.500 | 0.016 / 0.016 / 0.078 / 0.391 | 226 | 432 | 256 | 8 | 152 | 128 |
-| (1,2) | 80 | 28 | 448 | 448 | 0.875 | 0.016 / 0.031 / 0.078 / 0.000 | 395 | 416 | 464 | 16 | 176 | 224 |
-| (1,4) | 112 | 13 | 416 | 416 | 0.812 | 0.016 / 0.062 / 0.078 / 0.031 | 367 | 384 | 448 | 32 | 192 | 208 |
-| (1,8) | 176 | 6 | 384 | 384 | 0.750 | 0.016 / 0.125 / 0.078 / 0.031 | 339 | 256 | 384 | 64 | 192 | 192 |
-| (1,16) | 304 | 2 | 256 | 256 | 0.500 | 0.016 / 0.250 / 0.078 / 0.156 | 226 | 0 | 256 | 128 | 128 | 128 |
-| (2,1) | 80 | 28 | 448 | 448 | 0.875 | 0.031 / 0.016 / 0.078 / 0.000 | 395 | 416 | 464 | 16 | 176 | 224 |
-| (2,2) | 104 | 13 | 416 | 416 | 0.812 | 0.031 / 0.031 / 0.078 / 0.047 | 367 | 384 | 448 | 32 | 224 | 208 |
-| (2,4) | 152 | 6 | 384 | 384 | 0.750 | 0.031 / 0.062 / 0.078 / 0.078 | 339 | 256 | 384 | 64 | 256 | 192 |
-| (2,8) | 248 | 3 | 384 | 384 | 0.750 | 0.031 / 0.125 / 0.078 / 0.016 | 339 | 256 | 384 | 128 | 256 | 192 |
-| (2,16) | 440 | 1 | 256 | 256 | 0.500 | 0.031 / 0.250 / 0.078 / 0.141 | 226 | 0 | 256 | 256 | 256 | 128 |
-| (4,1) | 112 | 13 | 416 | 416 | 0.812 | 0.062 / 0.016 / 0.078 / 0.031 | 367 | 384 | 448 | 32 | 192 | 208 |
-| (4,2) | 152 | 6 | 384 | 384 | 0.750 | 0.062 / 0.031 / 0.078 / 0.078 | 339 | 256 | 384 | 64 | 256 | 192 |
-| (4,4) | 232 | 3 | 384 | 384 | 0.750 | 0.062 / 0.062 / 0.078 / 0.047 | 339 | 256 | 384 | 128 | 256 | 192 |
-| (4,8) | 392 | 1 | 256 | 256 | 0.500 | 0.062 / 0.125 / 0.078 / 0.234 | 226 | 0 | 256 | 256 | 256 | 128 |
-| (8,1) | 176 | 6 | 384 | 384 | 0.750 | 0.125 / 0.016 / 0.078 / 0.031 | 339 | 256 | 384 | 64 | 192 | 192 |
-| (8,2) | 248 | 3 | 384 | 384 | 0.750 | 0.125 / 0.031 / 0.078 / 0.016 | 339 | 256 | 384 | 128 | 256 | 192 |
-| (8,4) | 392 | 1 | 256 | 256 | 0.500 | 0.125 / 0.062 / 0.078 / 0.234 | 226 | 0 | 256 | 256 | 256 | 128 |
-| (16,1) | 304 | 2 | 256 | 256 | 0.500 | 0.250 / 0.016 / 0.078 / 0.156 | 226 | 0 | 256 | 128 | 128 | 128 |
-| (16,2) | 440 | 1 | 256 | 256 | 0.500 | 0.250 / 0.031 / 0.078 / 0.141 | 226 | 0 | 256 | 256 | 256 | 128 |
-| processor-only (horizontal) | - | - | 512 | 512 | 1.000 | 0 / 0 / 0 / 0 | 452 | - | - | - | - | 256 |
+| (d,u) | rows/kind (512) | bands/subarray | n_inst/channel | B_max (8 ch) | K/V payload share | replicas / PS / workspace / unusable | 512 combined | 1024 combined (shared-io) | 1024 as implemented (column) | 512 private-io | 4Gb x8 (512 x 64) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| (1,1) | 64 | 57 | 256 | 256 | 0.500 | 0.016 / 0.016 / 0.078 / 0.391 | 432 | 256 | 8 | 152 | 128 |
+| (1,2) | 80 | 28 | 448 | 448 | 0.875 | 0.016 / 0.031 / 0.078 / 0.000 | 416 | 464 | 16 | 176 | 224 |
+| (1,4) | 112 | 13 | 416 | 416 | 0.812 | 0.016 / 0.062 / 0.078 / 0.031 | 384 | 448 | 32 | 192 | 208 |
+| (1,8) | 176 | 6 | 384 | 384 | 0.750 | 0.016 / 0.125 / 0.078 / 0.031 | 256 | 384 | 64 | 192 | 192 |
+| (1,16) | 304 | 2 | 256 | 256 | 0.500 | 0.016 / 0.250 / 0.078 / 0.156 | 0 | 256 | 128 | 128 | 128 |
+| (2,1) | 80 | 28 | 448 | 448 | 0.875 | 0.031 / 0.016 / 0.078 / 0.000 | 416 | 464 | 16 | 176 | 224 |
+| (2,2) | 104 | 13 | 416 | 416 | 0.812 | 0.031 / 0.031 / 0.078 / 0.047 | 384 | 448 | 32 | 224 | 208 |
+| (2,4) | 152 | 6 | 384 | 384 | 0.750 | 0.031 / 0.062 / 0.078 / 0.078 | 256 | 384 | 64 | 256 | 192 |
+| (2,8) | 248 | 3 | 384 | 384 | 0.750 | 0.031 / 0.125 / 0.078 / 0.016 | 256 | 384 | 128 | 256 | 192 |
+| (2,16) | 440 | 1 | 256 | 256 | 0.500 | 0.031 / 0.250 / 0.078 / 0.141 | 0 | 256 | 256 | 256 | 128 |
+| (4,1) | 112 | 13 | 416 | 416 | 0.812 | 0.062 / 0.016 / 0.078 / 0.031 | 384 | 448 | 32 | 192 | 208 |
+| (4,2) | 152 | 6 | 384 | 384 | 0.750 | 0.062 / 0.031 / 0.078 / 0.078 | 256 | 384 | 64 | 256 | 192 |
+| (4,4) | 232 | 3 | 384 | 384 | 0.750 | 0.062 / 0.062 / 0.078 / 0.047 | 256 | 384 | 128 | 256 | 192 |
+| (4,8) | 392 | 1 | 256 | 256 | 0.500 | 0.062 / 0.125 / 0.078 / 0.234 | 0 | 256 | 256 | 256 | 128 |
+| (8,1) | 176 | 6 | 384 | 384 | 0.750 | 0.125 / 0.016 / 0.078 / 0.031 | 256 | 384 | 64 | 192 | 192 |
+| (8,2) | 248 | 3 | 384 | 384 | 0.750 | 0.125 / 0.031 / 0.078 / 0.016 | 256 | 384 | 128 | 256 | 192 |
+| (8,4) | 392 | 1 | 256 | 256 | 0.500 | 0.125 / 0.062 / 0.078 / 0.234 | 0 | 256 | 256 | 256 | 128 |
+| (16,1) | 304 | 2 | 256 | 256 | 0.500 | 0.250 / 0.016 / 0.078 / 0.156 | 0 | 256 | 128 | 128 | 128 |
+| (16,2) | 440 | 1 | 256 | 256 | 0.500 | 0.250 / 0.031 / 0.078 / 0.141 | 0 | 256 | 256 | 256 | 128 |
+| processor-only (horizontal) | - | - | 512 | 512 | 1.000 | 0 / 0 / 0 / 0 | - | - | - | - | 256 |
 
 Columns: "rows/kind" = rows of one Score (= Context) subarray column; cell
 shares are replicas / partial sums / constants+temporaries+scratch / unusable
@@ -1012,38 +971,38 @@ shares are replicas / partial sums / constants+temporaries+scratch / unusable
 pairs that the no-same-layer-stacking rule cannot fill). Verified (computed,
 `data/capacity.csv`).
 
-**gpt3-6.7b** (32 layers, `H_kv = 32`: `B = n_inst/4`; per-(d,u) `n_inst`
-equals llama3.1-8b's) and **llama3.1-70b** (80 layers):
+**gpt3-6.7b** (32 layers, `H_kv = 32`: `B = n_inst/4`; per-`(d,u)` `n_inst`
+equals llama3.1-8b's):
 
-| (d,u) | gpt3-6.7b B_max | gpt3 B_max, weights in DIMMs | llama3.1-70b B_max (KV only) | 70b K/V payload share | gpt3 as implemented (1024, column) | 70b as implemented (1024, column) |
-| --- | --- | --- | --- | --- | --- | --- |
-| (1,1) | 64 | 57 | 182 | 0.889 | 2 | 3 |
-| (1,2) | 112 | 101 | 179 | 0.874 | 4 | 6 |
-| (1,4) | 104 | 93 | 166 | 0.811 | 8 | 12 |
-| (1,8) | 96 | 86 | 153 | 0.747 | 16 | 25 |
-| (1,16) | 64 | 57 | 102 | 0.498 | 32 | 51 |
-| (2,1) | 112 | 101 | 179 | 0.874 | 4 | 6 |
-| (2,2) | 104 | 93 | 166 | 0.811 | 8 | 12 |
-| (2,4) | 96 | 86 | 153 | 0.747 | 16 | 25 |
-| (2,8) | 96 | 86 | 153 | 0.747 | 32 | 51 |
-| (2,16) | 64 | 57 | 102 | 0.498 | 64 | 102 |
-| (4,1) | 104 | 93 | 166 | 0.811 | 8 | 12 |
-| (4,2) | 96 | 86 | 153 | 0.747 | 16 | 25 |
-| (4,4) | 96 | 86 | 153 | 0.747 | 32 | 51 |
-| (4,8) | 64 | 57 | 102 | 0.498 | 64 | 102 |
-| (8,1) | 96 | 86 | 153 | 0.747 | 16 | 25 |
-| (8,2) | 96 | 86 | 153 | 0.747 | 32 | 51 |
-| (8,4) | 64 | 57 | 102 | 0.498 | 64 | 102 |
-| (16,1) | 64 | 57 | 102 | 0.498 | 32 | 51 |
-| (16,2) | 64 | 57 | 102 | 0.498 | 64 | 102 |
-| processor-only | 128 | 115 | 204 | 0.996 | - | - |
+| (d,u) | n_inst/channel | B_max (8 ch) | K/V payload share | as implemented (1024, column) |
+| --- | --- | --- | --- | --- |
+| (1,1) | 256 | 64 | 0.500 | 2 |
+| (1,2) | 448 | 112 | 0.875 | 4 |
+| (1,4) | 416 | 104 | 0.812 | 8 |
+| (1,8) | 384 | 96 | 0.750 | 16 |
+| (1,16) | 256 | 64 | 0.500 | 32 |
+| (2,1) | 448 | 112 | 0.875 | 4 |
+| (2,2) | 416 | 104 | 0.812 | 8 |
+| (2,4) | 384 | 96 | 0.750 | 16 |
+| (2,8) | 384 | 96 | 0.750 | 32 |
+| (2,16) | 256 | 64 | 0.500 | 64 |
+| (4,1) | 416 | 104 | 0.812 | 8 |
+| (4,2) | 384 | 96 | 0.750 | 16 |
+| (4,4) | 384 | 96 | 0.750 | 32 |
+| (4,8) | 256 | 64 | 0.500 | 64 |
+| (8,1) | 384 | 96 | 0.750 | 16 |
+| (8,2) | 384 | 96 | 0.750 | 32 |
+| (8,4) | 256 | 64 | 0.500 | 64 |
+| (16,1) | 256 | 64 | 0.500 | 32 |
+| (16,2) | 256 | 64 | 0.500 | 64 |
+| processor-only | 512 | 128 | 1.000 | - |
 
 Reading the tables:
 
-- **Whole-DRAM `B_max` (8 DIMMs, r512, `shared-io`)**: gpt3-6.7b 64–112,
-  llama3.1-8b 256–448, llama3.1-70b 102–182 (KV only), against the slides'
-  4 / 16 / 16. The processor-only horizontal layout holds 128 / 512 / 204:
-  PuD holds 50–89% of that.
+- **Whole-DRAM `B_max` (8 DIMMs, r512, `shared-io`)**: gpt3-6.7b 64–112 and
+  llama3.1-8b 256–448, against the slides' 4 and 16 (16–28x). The
+  processor-only horizontal layout holds 128 / 512: PuD holds 50–87.5% of
+  that.
 - **The `u` and `d` effects** are symmetric under `shared-io`: `(1,4)` and
   `(4,1)` store the same. Replica (`b*d`) and PS (`b*u`) rows are shared per
   subarray, so what matters is how many `8*d*u`-row bands fit in the
@@ -1053,15 +1012,16 @@ Reading the tables:
   capacity is `256*d*u` instance-layers per DIMM and grows with `d*u`: there
   the larger `u` (fewer replicas per column) and `d` (fewer PS) are what
   saves cells, as the per-instance replica `1/u` and PS `1/d` scaling says.
-- **Where the bytes go at `B_max`**: 50–89% K/V payload, 1.6–25% replicas,
-  1.6–25% partial sums, 7.8% constants+temporaries+scratch, 0–39% unusable.
+- **Where the bytes go at `B_max`**: 50–87.5% K/V payload, 1.6–25%
+  replicas, 1.6–25% partial sums, 7.8% constants+temporaries+scratch, 0–39%
+  unusable.
 - **`k` does not change capacity** (column-granular placement, W §10a).
 - **512 vs 1,024 rows**: with `shared-io` the two geometries hold within
   8% of each other (`(1,4)`: 416 vs 448; `(4,4)`: 384 both); 512 rows
   without the Score/Context split loses up to 33% (`(1,8)`) and every point
   with `d*u = 32` and `(1,16)`, `(16,1)`.
 
-### 11.4 Which published points fit
+### 11.4 Which published (slides-batch) points fit
 
 All layers resident, `shared-io` unless stated; "d*u >= n" = the feasible
 `(d,u)` are those with `d*u >= n`.
@@ -1074,28 +1034,17 @@ All layers resident, `shared-io` unless stated; "d*u >= n" = the feasible
 | llama3.1-8b | F1 | 16 | all 19 | 18 of 19 (d*u >= 2) | all 19 |
 | llama3.1-8b | F4 | 64 | all 19 | 13 of 19 (d*u >= 8) | all 19 |
 | llama3.1-8b | F16 | 256 | all 19 | 4 of 19 (d*u >= 32) | all 19 |
-| llama3.1-70b | F1 | 16 | all 19 | 13 of 19 (d*u >= 8) | all 19 |
-| llama3.1-70b | F4 | 64 | all 19 | 4 of 19 (d*u >= 32) | all 19 |
-| llama3.1-70b | F16 | 256 | none of 19 | none of 19 | none of 19 |
 
 - Under the packing the code implements (`column`), these published points
   are **capacity-infeasible** with all layers resident: every F16 point with
   `d*u <= 16`, i.e. the F16 `k = 1` best `(1,16)` and the published
-  PuD-faster GPT-3 point `(4,4)` at `k = 4..16` (1.21–1.25x, §1 item 3;
-  `B = 64` needs twice the DIMMs at `(4,4)` as implemented); the llama3.1-70b
-  F1 best `(1,4)` (F1 70B needs `d*u >= 8`) and its F4 bests `(1,16)`,
-  `(2,4)` (`d*u >= 32`). The F16 `k = 2` best `(4,8)` and the gpt3/8B F4
-  bests (`d*u >= 8`) fit. With the `shared-io` packing of W §10a every
-  F1/F4/F16 point of gpt3-6.7b and llama3.1-8b fits, at either geometry.
-- **llama3.1-70b F16 (`B = 256`) is infeasible under every geometry and
-  packing** (`B_max <= 188` KV only; 0 with weights). Its §5 numbers stay as
-  fixed-batch model results, labelled infeasible.
-- **llama3.1-70b at any batch is infeasible when its weights share the
-  DIMMs** (nominal 70 GB > 64 GiB). This contradicts the third core choice
-  (one 1-rank 8 GiB DIMM per channel, `C_sys = 8`) for 70B: per the stop
-  rule, 70B was not re-simulated at capacity (§11.6).
+  PuD-faster GPT-3 point `(4,4)` at `k = 4..16` (1.21–1.25x, §5.2;
+  `B = 64` needs twice the DIMMs at `(4,4)` as implemented). The F16
+  `k = 2` best `(4,8)` and the F4 bests (`d*u >= 8`) fit. With the
+  `shared-io` packing of W §10a every F1/F4/F16 point fits, at either
+  geometry.
 
-### 11.5 Results at the capacity-derived batch (gpt3-6.7b, llama3.1-8b)
+### 11.5 Results at the capacity-derived batch
 
 `data/cap-e4m3-r512.csv` (190 runs: every feasible `(d,u)` x `k <= 16` at
 `B = B_max(shape, d, u)`), processor-only at the same `B` and at its own
@@ -1190,10 +1139,10 @@ What the capacity-derived batch shows:
 1. **The capacity-filled load is the F16 regime or beyond, not F1.** One
    layer's active instances (256–448 per channel) occupy 32 (`d*u = 32`) to
    896 (`(1,2)`) of the 1,024 subarray pairs, i.e. 2–56 row-sets per Bank at
-   `k = 1` (`(4,4)` at `B = 384`: 96 pairs, 6 per Bank). So the F1
+   `k = 1` (`(4,4)` at `B = 384`: 96 pairs, 6 per Bank). So the slides-batch
    conclusion "16 Banks already supply the row-set parallelism, `k` buys
-   <= 2%" (§1 item 3) does not describe a capacity-filled DIMM.
-2. **`k` now matters for every shape.** The best throughput at `k >= 8` is
+   <= 2%" (§5.2) does not describe a capacity-filled DIMM.
+2. **`k` matters for both shapes.** The best throughput at `k >= 8` is
    2.03–2.08x the best `k = 1` (gpt3 10,539 vs 5,149 tokens/s; llama3.1-8b
    11,119 vs 5,350); `k = 2` gives 1.37–1.39x and `k = 4` 1.58x. `k = 8`
    captures 99% of the `k = 16` throughput. Per `(d,u)`, `k` gains
@@ -1213,7 +1162,7 @@ What the capacity-derived batch shows:
    13.0 ms per step). 6 of 19 `(d,u)` are faster than processor-only at
    their best `k`. llama3.1-8b (GQA `G = 4`): 0.19x at `k = 1`, at most
    **0.39x** at `k = 16`; readback (`G*128*L/d` per query) and writes stay
-   11 ms each per step. The previous GPT-3 F16 PuD-faster result (1.25x,
+   11 ms each per step. The slides-batch GPT-3 F16 PuD-faster result (1.25x,
    `B = 64`) survives and grows at the larger capacity-filled batch, but
    only in the `shared-io` packing.
 5. **Against processor-only at its own capacity** (it holds 128 / 512
@@ -1223,7 +1172,7 @@ What the capacity-derived batch shows:
    (`k = 1`) of the processor's 28,582 tokens/s.
 6. **Energy.** Layer+host GFLOPS/J at equal batch: gpt3-6.7b 11.43 (`k = 16`)
    vs 7.14 (1.60x; 5.76 at `k = 1`), llama3.1-8b 8.49 vs 19.36 (0.44x). PuD
-   DRAM energy per step at gpt3 `(4,4)` `k = 16` is 35.0 vs 36.4 mJ
+   DRAM energy per step at gpt3 `(4,4)` `k = 16` is 34.9 vs 36.4 mJ
    (processor-only) per channel; host energy (duration x assumed power)
    140 vs 244 mJ. llama3.1-8b `(4,4)` `k = 16`: 139 vs 37 mJ DRAM.
 7. **Peak power** per DIMM (tFAW window) rises with `k` at these loads:
@@ -1246,18 +1195,196 @@ What the capacity-derived batch shows:
    PuD phase above 0.7 command-bus utilization (flagged, H §1), mostly
    `k <= 2` with many row-sets; the `k = 16` best points are at 0.29.
 
-### 11.6 Assumptions, what was not done
+### 11.6 Do K and V need the same subarray? (independent Score/Context)
 
-- Layer counts (32, 32, 80) are public model configurations, not in the
-  decks [A]. Weights are not stored in the simulated DIMMs by default
-  (reserved fraction 0 [A]); with nominal weights `B_max` falls 10–12%
-  (gpt3-6.7b, llama3.1-8b), which the tables report.
-- **llama3.1-70b was not simulated at the capacity-derived batch.** With its
-  weights in the DIMMs no batch fits the 8-channel, one-DIMM-per-channel
-  system. Alternatives for the user: weights in separate memory (then
-  `B_max` 102–182, analysable with the same runner); 2 DIMMs or 2 ranks per
-  channel (needs validation V3, and shares the command bus, scale-down §3.4);
-  more channels (`C_sys = 12`); or a smaller weight format.
+From the layout and programs (`layout.py`, `operations.py`, `workload.py`):
+
+- **Nothing functional couples them.** The Score program reads only the q
+  replica and K vector slots and writes Score PS; the Context program reads
+  only the S replica and V slots and writes Context PS. S reaches DRAM only
+  through the host (PS readout, softmax, replica write), and the two PuD
+  phases are sequential. The 1,024-row layout put both in one column range
+  (W §7 `d_s*u_s = d_c*u_c`) for convenience: one row-set list for both
+  phases and one shared copy of constants, temporaries and `P`/`X`.
+- **The 512-row pairing (Context `k`-set right after the Score `k`-set in
+  the same Bank) is not required either.** Requests, `k`-set alignment and
+  transfer records are per kind; an independently Bank-first placed Context
+  set gives the same per-Bank row-set counts, so the phases' timing is the
+  same; with equal `(d,u)` the paired and independent K/V pools hold the
+  same `B_max`. Decoupling the placement alone therefore changes nothing
+  measurable, and the pairing is kept.
+- **K and V bands in one subarray.** Under `shared-io` a subarray holds K
+  bands *or* V bands (of different layers); that is what the capacity
+  numbers assume. Mixing K and V bands needs both kinds' replica and PS rows
+  in that subarray: the "512 combined" column of §11.3, up to 33% lower.
+- **Independent `(d_s,u_s) != (d_c,u_c)`** (separate K and V pools, batch
+  limited by their sum) was screened at the capacity-derived batch for all
+  19 x 19 pairs and `k <= 16`: each kind's transfer and accumulation time
+  scaled linearly with the batch and its PuD time with its sequential
+  row-sets per Bank (V4), from the uniform runs (this reproduces the 190
+  uniform points within 0.5%). No mixed pair beats the uniform best: the
+  best mixed pairs (`(4,4)` with `(2,8)` or `(8,2)`) reach 9,869 (gpt3) and
+  10,377 (llama3.1-8b) tokens/s, 6–7% below `(4,4)/(4,4)`. Score and Context
+  cost the same functions of `(d,u)` (same programs, readback `128*L/d`,
+  writes `128*L/u`, row-sets `N_col/65536`), and capacity depends on both
+  through a sum, so the uniform optimum is also the joint one. Generator
+  support for unequal pairs was therefore not added (W §10a). Screen,
+  not simulation: Inferred from Verified runs.
+
+### 11.7 Host-rate, composition, SALP-penalty and transposition sensitivity
+
+**Host-rate axis** (`breakeven.py --cap`: every one of the 190 points
+recomposed with all host rates scaled, best `(d,u)` re-chosen by throughput
+at every value, processor-only at the same batch; validated against 32
+re-simulated points within 0.04%, `data/breakeven-cap-validation.csv`).
+Speed vs processor-only (best `(d,u)`):
+
+| shape | rule | host rate | k=1 | k=4 | k=8 | k=16 |
+| --- | --- | --- | --- | --- | --- | --- |
+| gpt3-6.7b | sum | compute 0 | 0.718 (1,16) | 1.033 (4,4) | 1.346 (4,4) | 1.359 (4,4) |
+| gpt3-6.7b | sum | 4x | 0.717 (1,16) | 1.051 (4,4) | 1.365 (4,4) | 1.377 (4,4) |
+| gpt3-6.7b | sum | 2x | 0.716 (1,16) | 1.068 (4,4) | 1.383 (4,4) | 1.395 (4,4) |
+| gpt3-6.7b | sum | 1x | 0.714 (1,16) | 1.102 (4,4) | 1.418 (4,4) | 1.430 (4,4) |
+| gpt3-6.7b | sum | 0.5x | 0.710 (1,16) | 1.166 (4,4) | 1.482 (4,4) | 1.494 (4,4) |
+| gpt3-6.7b | sum | 0.25x | 0.749 (4,8) | 1.278 (4,4) | 1.591 (4,4) | 1.603 (4,4) |
+| gpt3-6.7b | sum | 0.125x | 0.902 (4,8) | 1.457 (4,4) | 1.797 (8,2) | 1.809 (8,2) |
+| gpt3-6.7b | max | compute 0 | 0.718 (1,16) | 1.033 (4,4) | 1.346 (4,4) | 1.359 (4,4) |
+| gpt3-6.7b | max | 4x | 0.719 (1,16) | 1.033 (4,4) | 1.346 (4,4) | 1.358 (4,4) |
+| gpt3-6.7b | max | 2x | 0.719 (1,16) | 1.033 (4,4) | 1.346 (4,4) | 1.358 (4,4) |
+| gpt3-6.7b | max | 1x | 0.719 (1,16) | 1.033 (4,4) | 1.345 (4,4) | 1.357 (4,4) |
+| gpt3-6.7b | max | 0.5x | 0.720 (1,16) | 1.033 (4,4) | 1.344 (4,4) | 1.356 (4,4) |
+| gpt3-6.7b | max | 0.25x | 0.721 (1,16) | 1.033 (4,4) | 1.342 (4,4) | 1.354 (4,4) |
+| gpt3-6.7b | max | 0.125x | 0.563 (1,16) | 0.940 (4,4) | 1.185 (4,4) | 1.194 (4,4) |
+| llama3.1-8b | sum | compute 0 | 0.184 (1,16) | 0.267 (4,4) | 0.352 (4,4) | 0.356 (4,4) |
+| llama3.1-8b | sum | 4x | 0.186 (1,16) | 0.275 (4,4) | 0.362 (4,4) | 0.365 (4,4) |
+| llama3.1-8b | sum | 2x | 0.188 (1,16) | 0.283 (4,4) | 0.371 (4,4) | 0.374 (4,4) |
+| llama3.1-8b | sum | 1x | 0.191 (1,16) | 0.298 (4,4) | 0.388 (4,4) | 0.392 (4,4) |
+| llama3.1-8b | sum | 0.5x | 0.197 (1,16) | 0.327 (4,4) | 0.420 (4,4) | 0.423 (4,4) |
+| llama3.1-8b | sum | 0.25x | 0.218 (4,8) | 0.377 (4,4) | 0.474 (4,4) | 0.477 (4,4) |
+| llama3.1-8b | sum | 0.125x | 0.280 (4,8) | 0.463 (8,4) | 0.567 (8,2) | 0.571 (8,2) |
+| llama3.1-8b | max | compute 0 | 0.184 (1,16) | 0.267 (4,4) | 0.352 (4,4) | 0.356 (4,4) |
+| llama3.1-8b | max | 4x | 0.185 (1,16) | 0.267 (4,4) | 0.353 (4,4) | 0.356 (4,4) |
+| llama3.1-8b | max | 2x | 0.185 (1,16) | 0.268 (4,4) | 0.354 (4,4) | 0.357 (4,4) |
+| llama3.1-8b | max | 1x | 0.186 (1,16) | 0.269 (4,4) | 0.355 (4,4) | 0.358 (4,4) |
+| llama3.1-8b | max | 0.5x | 0.187 (1,16) | 0.271 (4,4) | 0.358 (4,4) | 0.361 (4,4) |
+| llama3.1-8b | max | 0.25x | 0.191 (1,16) | 0.275 (4,4) | 0.363 (4,4) | 0.366 (4,4) |
+| llama3.1-8b | max | 0.125x | 0.197 (1,16) | 0.334 (4,4) | 0.426 (4,4) | 0.429 (4,4) |
+
+Nearest break-even over the two shapes (`k <= 16`, `data/breakeven-cap.csv`):
+
+| term | rule | criterion | nearest slower/cheaper | nearest faster/costlier |
+| --- | --- | --- | --- | --- |
+| all | sum | best_du_changes | 0.354x (gpt3-6.7b Cap k1) | none |
+| all | sum | ratio_moves_5pct | 0.595x (llama3.1-8b Cap k2) | 2x (llama3.1-8b Cap k2) |
+| all | sum | pud_faster_flips | 0.707x (gpt3-6.7b Cap k2) | none |
+| all | max | best_du_changes | 0.105x (gpt3-6.7b Cap k1) | none |
+| all | max | ratio_moves_5pct | 0.149x (gpt3-6.7b Cap k1) | none |
+| all | max | pud_faster_flips | 0.149x (gpt3-6.7b Cap k4) | none |
+| accumulation | sum | best_du_changes | 0.354x (gpt3-6.7b Cap k1) | none |
+| accumulation | sum | ratio_moves_5pct | 0.595x (gpt3-6.7b Cap k1) | 2x (gpt3-6.7b Cap k1) |
+| accumulation | sum | pud_faster_flips | 0.25x (gpt3-6.7b Cap k4) | 2.83x (gpt3-6.7b Cap k2) |
+| accumulation | max | best_du_changes | 0.105x (gpt3-6.7b Cap k1) | none |
+| accumulation | max | ratio_moves_5pct | 0.149x (gpt3-6.7b Cap k1) | none |
+| accumulation | max | pud_faster_flips | 0.149x (gpt3-6.7b Cap k4) | none |
+| softmax | sum | best_du_changes | none | none |
+| softmax | sum | ratio_moves_5pct | 0.125x (llama3.1-8b Cap k1) | none |
+| softmax | sum | pud_faster_flips | none | none |
+| softmax | max | best_du_changes | none | none |
+| softmax | max | ratio_moves_5pct | 0.125x (llama3.1-8b Cap k1) | none |
+| softmax | max | pud_faster_flips | none | none |
+| baseline | sum | best_du_changes | none | none |
+| baseline | sum | ratio_moves_5pct | 0.707x (llama3.1-8b Cap k1) | 1.68x (llama3.1-8b Cap k1) |
+| baseline | sum | pud_faster_flips | 0.707x (gpt3-6.7b Cap k2) | 11.3x (gpt3-6.7b Cap k4) |
+| baseline | max | best_du_changes | none | none |
+| baseline | max | ratio_moves_5pct | 0.149x (llama3.1-8b Cap k1) | none |
+| baseline | max | pud_faster_flips | 0.105x (gpt3-6.7b Cap k2) | none |
+| dispatch | sum | best_du_changes | none | 304.4 us (gpt3-6.7b Cap k1) |
+| dispatch | sum | ratio_moves_5pct | none | 215.3 us (llama3.1-8b Cap k1) |
+| dispatch | sum | pud_faster_flips | none | none |
+| dispatch | max | best_du_changes | none | 304.4 us (gpt3-6.7b Cap k1) |
+| dispatch | max | ratio_moves_5pct | none | 181.0 us (llama3.1-8b Cap k1) |
+| dispatch | max | pud_faster_flips | none | none |
+
+- **GPT-3 at `k >= 8` stays PuD-faster across the whole axis** under both
+  compositions: 1.35–1.81x (`sum`) and 1.19–1.36x (`max`) from compute 0 to
+  0.125x of the calibrated host. No all-term host rate in 1/128–128x flips
+  it; only the accumulation rate alone at <= 0.088x (`sum`) / 0.074x
+  (`max`) does, below the cold-cache `C_hi` rate. At `k = 4` the margin is
+  thin: 1.03x under `max` and at compute 0, flipping at 0.149x (`max`).
+  `k = 1` is never PuD-faster.
+- **GQA stays behind everywhere**: llama3.1-8b at most 0.57x (`k = 16`,
+  0.125x host under `sum`, where the processor's dot products dominate) and
+  0.36–0.43x under `max`.
+- Under `sum` a slower host favors PuD (the processor-only dot products,
+  ~1 MAC per K byte at `G = 1`, cost more than PuD's accumulation at
+  `d = 4`); under `max` both hide their compute and the ratio is flat.
+
+**Simulated sensitivities at the best points** (step change vs default /
+speed vs processor-only at the same batch, `data/cap-sens-r512.csv`):
+
+| parameter | gpt3 (1,16) k=1 | gpt3 (4,4) k=4 | gpt3 (4,4) k=8 | gpt3 (4,4) k=16 | 8B (1,16) k=1 | 8B (4,4) k=4 | 8B (4,4) k=8 | 8B (4,4) k=16 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| default | 12,430 us / 0.714 | 11,818 us / 1.102 | 9,186 us / 1.418 | 9,109 us / 1.430 | 47,847 us / 0.191 | 45,387 us / 0.298 | 34,841 us / 0.388 | 34,536 us / 0.392 |
+| salp_penalty=2 | - | +2.6% / 1.074 | +1.7% / 1.394 | +2.0% / 1.401 | - | +2.7% / 0.290 | +1.9% / 0.381 | +2.1% / 0.383 |
+| salp_penalty=5 | - | +6.7% / 1.033 | +4.8% / 1.354 | +5.0% / 1.363 | - | +7.0% / 0.279 | +5.1% / 0.369 | +5.2% / 0.372 |
+| salp_penalty=10 | - | +14.0% / 0.967 | +9.3% / 1.297 | +9.9% / 1.302 | - | +14.6% / 0.260 | +9.9% / 0.353 | +10.5% / 0.355 |
+| transposition=cpu_v2h | +16.9% / 0.610 | +6.9% / 1.032 | +8.8% / 1.304 | +8.9% / 1.314 | +17.6% / 0.162 | +7.1% / 0.278 | +9.3% / 0.355 | +9.3% / 0.358 |
+| host_overlap=max | -10.6% / 0.719 | -4.1% / 1.033 | -5.3% / 1.346 | -5.4% / 1.357 | -11.0% / 0.186 | -4.3% / 0.269 | -5.6% / 0.355 | -5.7% / 0.358 |
+| host_rate_scale=0,host_overlap=sum | -10.8% / 0.718 | - | - | -5.7% / 1.359 | -11.2% / 0.184 | - | - | -6.0% / 0.356 |
+| host_rate_scale=0,host_overlap=max | -10.8% / 0.718 | - | - | -5.7% / 1.359 | -11.2% / 0.184 | - | - | -6.0% / 0.356 |
+| host_rate_scale=0.25,host_overlap=sum | +32.4% / 0.704 | - | - | +17.1% / 1.603 | +33.6% / 0.205 | - | - | +18.1% / 0.477 |
+| host_rate_scale=0.25,host_overlap=max | -10.1% / 0.721 | - | - | -4.3% / 1.354 | -10.5% / 0.191 | - | - | -4.6% / 0.366 |
+| host_rate_scale=4,host_overlap=sum | -8.1% / 0.717 | - | - | -4.3% / 1.377 | -8.4% / 0.186 | - | - | -4.5% / 0.365 |
+| host_rate_scale=4,host_overlap=max | -10.7% / 0.718 | - | - | -5.6% / 1.358 | -11.2% / 0.185 | - | - | -5.9% / 0.356 |
+
+- *SALP local-edge penalty* (W §5, per `k > 1` PuD edge): 2 / 5 / 10 CK
+  cost +1.7–2.7% / +4.8–7.0% / +9.3–14.6%. GPT-3 `k >= 8` stays 1.30x
+  faster at 10 CK; `k = 4` drops below parity (0.97x) at 10 CK.
+- *CPU transposition* of the read-back partial sums (V→H, H §10): +6.9–9.3%
+  at the `k >= 4` best points, +17–18% at `k = 1`; GPT-3 `k >= 8` stays
+  1.30–1.31x, `k = 4` 1.03x.
+- *`host_overlap = max`*: −4% to −11% on the PuD step; the ratio moves
+  toward parity for both systems (GPT-3 1.35–1.36x at `k >= 8`).
+- The re-simulated host-rate points match the recomposed axis above
+  (e.g. GPT-3 `k = 16` 0.25x `sum`: 1.603 both).
+
+### 11.8 Formats and corrected FP8 at the capacity-derived batch
+
+`data/cap-formats-r512.csv`: INT8, FP8 E5M2 (L0) and the corrected FP8 E4M3
+(`l3-ftz`, optimized adder) at their own capacity-derived batch (the row
+budget depends on the format's temporaries; `B` of the best points is the
+same 96 / 384), every `(d,u)` with `d*u >= 4`, `k = 1` and `k = 8`. Best
+`(d,u)` by throughput, tokens/s / speed vs processor-only at the same batch
+and format:
+
+| shape | k | E4M3 L0: best (d,u), B, tokens/s / speed vs proc | INT8: best (d,u), B, tokens/s / speed vs proc | E5M2 L0: best (d,u), B, tokens/s / speed vs proc | E4M3 l3-ftz: best (d,u), B, tokens/s / speed vs proc |
+| --- | --- | --- | --- | --- | --- |
+| gpt3-6.7b | 1 | (1,16) B=64 5,149 / 0.714 | (8,4) B=64 7,010 / 0.902 | (2,16) B=64 5,181 / 0.720 | (2,16) B=64 4,887 / 0.677 |
+| gpt3-6.7b | 8 | (4,4) B=96 10,450 / 1.418 | (4,4) B=96 12,560 / 1.580 | (4,4) B=96 10,921 / 1.486 | (4,4) B=96 10,788 / 1.464 |
+| llama3.1-8b | 1 | (1,16) B=256 5,350 / 0.191 | (4,8) B=256 7,392 / 0.241 | (2,16) B=256 5,387 / 0.193 | (2,16) B=256 5,068 / 0.181 |
+| llama3.1-8b | 8 | (4,4) B=384 11,022 / 0.388 | (4,4) B=384 13,390 / 0.430 | (4,4) B=384 11,541 / 0.408 | (4,4) B=384 11,395 / 0.401 |
+
+- No conclusion changes. `(4,4)` stays the best `k = 8` point in every
+  format; `k = 8` gains 1.8–2.3x over `k = 1` in every format.
+- INT8 is the fastest (the bit-serial INT8 ADD is 46 primitives, and the
+  host's INT8 accumulation is 2.9x faster than FP8 decode-bound): GPT-3
+  1.58x processor-only at `k = 8` (processor-only also uses INT8 VNNI
+  kernels), llama3.1-8b 0.43x; at `k = 1` GPT-3 reaches 0.90x but stays
+  slower.
+- The corrected FP8 (`l3-ftz`) costs 5% at `k = 1` (`d = 2` points, MUL
+  482 vs 318 primitives) and is 3% *faster* at `k = 8` (`d = 4`: its
+  optimized ADD is 916 vs 1,331 primitives): correct FP8 arithmetic does not
+  weaken the GPT-3 result (1.46x). E5M2 is within 5% of E4M3.
+- 32 of the 64 runs per format are bus-flagged (> 0.7 in a PuD phase), all
+  at `k = 1`.
+
+
+### 11.9 Assumptions, what was not done
+
+- Layer counts (32, 32) are public model configurations, not in the decks
+  [A]. Weights live in separate memory ([U]); their analytical read time and
+  energy are those of H §5 for both systems.
+- llama3.1-70b is excluded ([U] 2026-11-25).
 - Same-layer stacking (where `s > layers`, `(1,1)`) and partial `k`-set
   alignment are not simulated; the `(1,1)` points are capped at one band of
   a layer per column range.
@@ -1266,10 +1393,12 @@ What the capacity-derived batch shows:
   Its correctness rests on the replay's check that a PuD phase leaves input,
   vector and constant rows unchanged; a non-active layer sharing a lockstep
   set is only read.
+- Unequal Score/Context `(d,u)` were screened, not simulated (§11.6).
 - The 4Gb x8 (64 x 512) alternative is analysis only (no 4Gb profile or IDD
   constants).
-- No `k64-ideal`, other formats or the corrected-FP8 variant at the
-  capacity-derived batch; host-rate sensitivity not repeated at this load.
+- Not at the capacity-derived batch: `k64-ideal`, transfer granularity and
+  order, energy-constant sensitivities, host power; the secondary formats
+  and the corrected FP8 variant at `k = 1, 8` and `d*u >= 4` only.
 
 ## 12. Reproduce
 
@@ -1284,6 +1413,8 @@ python3 experiments/host_kernels/derive_params.py                   # [M] host p
 # §11 (r512 geometry, capacity-derived batch; 10-23 GB per k <= 2 run, use <= 10 jobs on 251 GiB)
 python -m experiments.pud_e2e_results.sweep --series cap-e4m3-r512 --jobs 10
 python -m experiments.pud_e2e_results.sweep --series cap-proc fixed-r512 --jobs 8
+python -m experiments.pud_e2e_results.sweep --series cap-sens-r512 cap-formats-r512 --jobs 8
+python -m experiments.pud_e2e_results.breakeven --cap               # §11.7: rate-axis-cap, breakeven-cap(-validation)
 python -m experiments.pud_e2e_results.capacity_report               # data/capacity.csv, §11 tables, figure
 ```
 
