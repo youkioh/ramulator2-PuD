@@ -1,4 +1,4 @@
-"""Cost of one d-element INT8 dot product: 8-bit interface vs widening.
+"""Cost of one d-element INT8/FP8 dot product: 8-bit interface vs widening.
 
 Run ``python3 -m tools.pud_operation_generator.widening_report`` from the
 repository root. Counts use the default-layout physical lowering (terminal
@@ -58,6 +58,63 @@ def dot_product(d, mode):
     return total, temporaries, steps[-1][1] if steps else PRODUCT_WIDTH
 
 
+def fp8_dot_product(d, format_name, mode):
+    """FP8 dot product: accepted truncating FP8->FP8 ops, or exact fixed-point accumulate."""
+    from . import widening_fp8 as wf
+    from .requirements import BUILDERS
+    format_ = wf.FORMATS[format_name]
+    total = Counter()
+    if mode == "fp8":
+        mul, mul_t = _cached_cost(BUILDERS[f"fp8-{format_name}-mul"])
+        add, add_t = _cached_cost(BUILDERS[f"fp8-{format_name}-add"])
+        for _ in range(d):
+            total += mul
+        for _ in range(d - 1):
+            total += add
+        return total, max(mul_t, add_t if d > 1 else 0), 8
+    mul, temporaries = _fixed_mul_cost(format_name)
+    for _ in range(d):
+        total += mul
+    for acc_width, out_width in wf.accumulation_steps(format_, d):
+        add, add_t = _fixed_accumulate_cost(format_name, acc_width, out_width)
+        total += add
+        temporaries = max(temporaries, add_t)
+    return total, temporaries, wf.accumulator_width(format_, d)
+
+
+@lru_cache(maxsize=None)
+def _cached_cost(factory):
+    return cost(factory())
+
+
+@lru_cache(maxsize=None)
+def _fixed_mul_cost(format_name):
+    from . import widening_fp8 as wf
+    return cost(wf.build_fp8_mul_fixed(wf.FORMATS[format_name]))
+
+
+@lru_cache(maxsize=None)
+def _fixed_accumulate_cost(format_name, acc_width, out_width):
+    from . import widening_fp8 as wf
+    return cost(wf.build_fp8_accumulate(wf.FORMATS[format_name], acc_width, out_width))
+
+
+def fp8_main():
+    print("\nFP8 dot product of d elements, default-layout lowering")
+    print(f"{'d':>4} {'format':>6} {'mode':>6} {'PS bits':>7} {'temp':>5} {'prims':>8} {'cmds':>8} {'latency us':>11} {'vs fp8':>8}")
+    for format_name in ("e4m3", "e5m2"):
+        for d in (1, 8, 32, 128):
+            base = None
+            for mode in ("fp8", "exact"):
+                total, temporaries, bits = fp8_dot_product(d, format_name, mode)
+                base = base or total["latency_ns"]
+                print(f"{d:>4} {format_name:>6} {mode:>6} {bits:>7} {temporaries:>5} {total['primitives']:>8} "
+                      f"{total['commands']:>8} {total['latency_ns'] / 1000:>11.1f} "
+                      f"{total['latency_ns'] / base:>7.2f}x")
+    print("\nfp8  : accepted truncating FP8 MUL/ADD (d MUL + d-1 ADD, FP8 partial sum); "
+          "exact: exact product placed in fixed point + integer accumulate (d MUL + d ADD)")
+
+
 def main():
     print("INT8 dot product of d elements (d MUL + d-1 serial ADD), default-layout lowering")
     print(f"{'d':>4} {'mode':>6} {'PS bits':>7} {'temp':>5} {'prims':>8} {'cmds':>8} {'latency us':>11} {'vs int8':>8}")
@@ -75,3 +132,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+    fp8_main()
