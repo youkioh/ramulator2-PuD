@@ -1,20 +1,32 @@
-"""Exploratory exact FP8 dot-product operations (not GEMV profiles).
+"""Exploratory fused FP8 dot-product operations (not GEMV profiles).
 
-The conventional FP8 GEMM keeps FP8 operands but accumulates products at a
-higher precision. In a bit-serial substrate the cheapest exact form is a
-fixed-point accumulator: every finite FP8 value is ``sig * 2**e`` units
-of ``2**(-bias - fraction_bits)`` (with ``sig`` the significand, shifted left
-once for subnormals), so a product is ``(sig_a * sig_b) << (e_a + e_b)`` units
-squared. No rounding, normalization, or exponent comparison is needed; the only
-data-dependent step is that left shift.
+The operation order follows the Intel AMX-FP8 ``TDPBF8PS`` family pseudocode
+(Intel ISE Programming Reference 319433-062, pp. 3-7..3-9 and 3-23..3-25;
+transcribed in ``amx_fp8_reference.py``):
+
+1. ``convert_fp8_to_int64``: ``mant = exp == 0 ? frac : frac | hidden``,
+   ``e_count = exp == 0 ? 0 : exp - 1``, ``magnitude = mant << e_count``,
+   negated when the sign bit is set.
+2. each product is formed exactly as an integer;
+3. products are summed exactly in a wide integer (``temp1.int128 +=``).
+
+Steps 4-5 of the instruction (one conversion of the exact sum to binary32,
+then a binary32 add into the destination) are not built here; in the d/u
+workload the host converts and accumulates partial sums.
+
+Bit-serial realization of steps 1-3:
 
 - ``build_fp8_mul_fixed``: two FP8 bytes -> ``R0..R{F-1}`` = the product
-  magnitude XOR sign, and ``R{F}`` = the sign (one's complement; the +1 is the
-  carry-in of the accumulate).
-- ``build_fp8_accumulate``: signed fixed-point ``acc + term``.
+  magnitude ``(mant_a * mant_b) << (e_count_a + e_count_b)`` XOR sign, and
+  ``R{F}`` = the sign (one's complement; the +1 is the carry-in of the
+  accumulate). ``(m_a << a) * (m_b << b) == (m_a * m_b) << (a + b)``, so the
+  shift is applied once to the mantissa product.
+- ``build_fp8_accumulate``: ``acc + product`` in two's complement, at the
+  smallest width that cannot overflow (Intel uses a fixed int128).
 
-Every encoding is treated as a finite number; NaN/Inf encodings are outside
-this exploration. The accepted FP8 profiles are unchanged.
+As in the integer helper of the pseudocode, every encoding is decoded as a
+finite number; the NaN/Inf rules of the instruction are prose-only in the
+reference and are outside this exploration.
 """
 
 from .core import Builder
@@ -22,24 +34,25 @@ from .fp8 import E4M3, E5M2
 
 
 def field_width(format_) -> int:
-    """Bits of the unsigned product magnitude ``(sig_a * sig_b) << (e_a + e_b)``."""
-    return 2 * (format_.fraction_bits + 1) + 2 * format_.exponent_mask
+    """Bits of the product magnitude ``(mant_a * mant_b) << (e_count_a + e_count_b)``."""
+    return 2 * (format_.fraction_bits + 1) + 2 * (format_.exponent_mask - 1)
 
 
 def accumulator_width(format_, terms: int) -> int:
     """Smallest signed width holding any sum of ``terms`` products (0 terms: 0)."""
     if terms == 0:
         return 0
-    significand = (1 << (format_.fraction_bits + 1)) - 1
-    bound = terms * significand * significand << (2 * format_.exponent_mask)
+    mantissa = (1 << (format_.fraction_bits + 1)) - 1
+    bound = terms * mantissa * mantissa << (2 * (format_.exponent_mask - 1))
     return bound.bit_length() + 1
 
 
 def fixed_value(byte: int, format_) -> int:
-    """Signed value of one encoding in units of ``2**(-bias - fraction_bits)``."""
+    """``convert_fp8_to_int64``: signed value in units of ``2**(1 - bias - fraction_bits)``."""
     exponent = (byte >> format_.fraction_bits) & format_.exponent_mask
     fraction = byte & format_.fraction_mask
-    magnitude = ((1 << format_.fraction_bits) + fraction) << exponent if exponent else fraction << 1
+    mantissa = fraction | (1 << format_.fraction_bits) if exponent else fraction
+    magnitude = mantissa << (exponent - 1 if exponent else 0)
     return -magnitude if byte >> format_.sign_bit else magnitude
 
 
@@ -47,13 +60,16 @@ def _xor(builder, a, b):
     return builder.full_add(a, b, builder.zero)[0]
 
 
-def _significand(builder, exponent, fraction):
-    """``1.f`` for normals, ``f << 1`` for subnormals (LSB first)."""
+def _decode(builder, exponent, fraction):
+    """``(mant, e_count)`` of one operand, LSB first.
+
+    ``hidden = OR(exponent)``; ``mant = fraction | hidden << f``;
+    ``e_count = exponent - hidden`` (``exp - 1`` for normals, 0 for subnormals),
+    computed as ``exponent + (hidden ? all-ones : 0)`` with the carry dropped.
+    """
     hidden = builder.reduce_or(exponent)
-    bits = [builder.bit_and(hidden, fraction[0])]
-    bits += [builder.select(hidden, fraction[i], fraction[i - 1]) for i in range(1, len(fraction))]
-    bits.append(builder.bit_or(hidden, fraction[-1]))
-    return bits
+    count = builder.add(exponent, [hidden] * len(exponent))[:len(exponent)]
+    return list(fraction) + [hidden], count
 
 
 def _shift_left(builder, value, amount, limit):
@@ -87,12 +103,12 @@ def build_fp8_mul_fixed(format_=E4M3):
     for operand in "AB":
         bits = [f"{operand}{bit}" for bit in range(format_.total_bits)]
         fields[operand] = (bits[:f], bits[f:f + e], bits[-1])
-    builder.stage = "significands (hidden bit, subnormal pre-shift)"
-    significands = [_significand(builder, fields[o][1], fields[o][0]) for o in "AB"]
-    builder.stage = "exact significand product"
-    product = builder.multiply(*significands)
-    builder.stage = "shift amount e_a + e_b"
-    amount = builder.add(fields["A"][1], fields["B"][1])
+    builder.stage = "decode: mant and e_count (convert_fp8_to_int64)"
+    decoded = [_decode(builder, fields[o][1], fields[o][0]) for o in "AB"]
+    builder.stage = "exact mantissa product"
+    product = builder.multiply(decoded[0][0], decoded[1][0])
+    builder.stage = "shift amount e_count_a + e_count_b"
+    amount = builder.add(decoded[0][1], decoded[1][1])
     builder.stage = "fixed-point placement"
     magnitude = _shift_left(builder, product, amount, field_width(format_))
     builder.stage = "sign"

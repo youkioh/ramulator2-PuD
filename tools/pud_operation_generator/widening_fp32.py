@@ -20,7 +20,7 @@ arise from a dot product; they are outside this exploration.
 from .core import Builder
 from .fp8 import E4M3, FP8Format
 from .fp8_corrected import _build_corrected_add, corrected_level
-from .widening_fp8 import _significand, _xor
+from .widening_fp8 import _xor
 
 BINARY32 = FP8Format("b32", exponent_bits=8, fraction_bits=23, bias=127,
                      finite_only=False, has_nan=True)
@@ -29,6 +29,15 @@ BINARY32 = FP8Format("b32", exponent_bits=8, fraction_bits=23, bias=127,
 def build_fp32_add():
     """binary32 + binary32 -> binary32, round-to-nearest-even."""
     return _build_corrected_add(BINARY32, corrected_level("l4-gradual", True))
+
+
+def _significand(builder, exponent, fraction):
+    """``1.f`` for normals, ``f << 1`` for subnormals (LSB first): value = sig << exponent."""
+    hidden = builder.reduce_or(exponent)
+    bits = [builder.bit_and(hidden, fraction[0])]
+    bits += [builder.select(hidden, fraction[i], fraction[i - 1]) for i in range(1, len(fraction))]
+    bits.append(builder.bit_or(hidden, fraction[-1]))
+    return bits
 
 
 def _constant(builder, value, width):

@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT.parent) not in sys.path:
     sys.path.insert(0, str(ROOT.parent))
 
+from pud_operation_generator import amx_fp8_reference as amx
 from pud_operation_generator.fp8 import E4M3, E5M2, normal_value
 from pud_operation_generator.widening_fp8 import (accumulation_steps, accumulator_width,
                                                   build_fp8_accumulate, build_fp8_mul_fixed,
@@ -32,10 +33,29 @@ def product_term(builder, format_, left, right):
 class WideningFP8Tests(unittest.TestCase):
     def test_fixed_value_matches_existing_normal_decoding(self):
         for format_ in (E4M3, E5M2):
-            unit = Fraction(1, 1 << (format_.bias + format_.fraction_bits))
+            unit = Fraction(1, 1 << (format_.bias + format_.fraction_bits - 1))
             for byte in range(256):
                 if format_.is_normal(byte):
                     self.assertEqual(fixed_value(byte, format_) * unit, normal_value(byte, format_))
+
+    def test_decode_and_widths_match_the_amx_fp8_pseudocode(self):
+        for format_, type_ in ((E4M3, amx.HF8), (E5M2, amx.BF8)):
+            for byte in range(256):
+                self.assertEqual(fixed_value(byte, format_), amx.convert_fp8_to_int64(byte, type_))
+        self.assertEqual((field_width(E4M3), field_width(E5M2)), (36, 66))
+        self.assertEqual(accumulator_width(E4M3, 64), 43)
+
+    def test_amx_conversion_is_the_correctly_rounded_float32(self):
+        import numpy as np
+        rng = random.Random(5)
+        for _ in range(4000):                    # HF8 sums are exact in binary64
+            n = rng.randint(1, 64)
+            left = [rng.randrange(256) for _ in range(n)]
+            right = [rng.randrange(256) for _ in range(n)]
+            total = amx.dot_int128(left, right, amx.HF8, amx.HF8)
+            got = amx.convert_int128_to_fp32(total, amx.HF8, amx.HF8)
+            expected = np.float32(total / 2.0 ** 18)
+            self.assertEqual(got, int(np.abs(expected).view(np.uint32)) | (total < 0) << 31)
 
     def test_multiply_is_exact_for_every_encoding_pair(self):
         for format_ in (E4M3, E5M2):
@@ -66,8 +86,9 @@ class WideningFP8Tests(unittest.TestCase):
                     operands = {"A": (acc, acc_width), **operands}
                 acc = run(build_fp8_accumulate(format_, acc_width, out_width), operands, lanes)
             self.assertEqual(out_width, accumulator_width(format_, d))
-            expected = [sum(fixed_value(q[i][lane], format_) * fixed_value(k[i][lane], format_)
-                            for i in range(d)) for lane in range(lanes)]
+            type_ = amx.HF8 if format_ is E4M3 else amx.BF8
+            expected = [amx.dot_int128([q[i][lane] for i in range(d)], [k[i][lane] for i in range(d)],
+                                       type_, type_) for lane in range(lanes)]
             self.assertEqual(acc, expected, format_.name)
 
 

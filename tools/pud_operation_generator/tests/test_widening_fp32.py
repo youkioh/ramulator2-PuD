@@ -21,7 +21,7 @@ MASK = 0xFFFFFFFF
 
 def as_float32(bytes_, format_):
     """Exact float32 value of each FP8 encoding, keeping the sign of zero."""
-    unit = np.float32(2.0 ** -(format_.bias + format_.fraction_bits))
+    unit = np.float32(2.0 ** -(format_.bias + format_.fraction_bits - 1))
     magnitude = np.array([abs(fixed_value(b, format_)) for b in bytes_], dtype=np.float32) * unit
     negative = np.array([b >> format_.sign_bit for b in bytes_], dtype=bool)
     return np.where(negative, -magnitude, magnitude).astype(np.float32)
