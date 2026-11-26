@@ -43,7 +43,8 @@ These are current project authority. Historical decisions are in
   lowering symbolic primitive traces to physical local rows.
 - [pud-gemv-gemm-workload](decisions/pud-gemv-gemm-workload.md) — reduction
   over the directed GB topology, GEMV baselines and length domain, legacy and
-  packed GEMV placement/fusion, and shared-K GEMM.
+  packed GEMV placement/fusion, shared-K GEMM, and the fused dot-product
+  operation (INT32/FP32 result).
 
 ### Multistandard (DDR4 / GDDR7 / HBM3)
 

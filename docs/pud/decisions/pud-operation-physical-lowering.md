@@ -1,5 +1,7 @@
 Status: Accepted
 
+Scope note (2026-11-26): the dot product of a workload is now a separate fused dot-product operation, defined in the [GEMV/GEMM workload decision](pud-gemv-gemm-workload.md); the statement below that GEMV composes MUL and ADD describes the generators until they are moved to it. The element-wise profiles and the lowering contract in this document are unchanged.
+
 Scope note (2026-11-20, Proposed): the d/u workload reuses this lowering unchanged, with constant rows resident (initialization untimed) per [pud-fullrow-salp-du-workload](pud-fullrow-salp-du-workload.md). The accepted text below is unchanged.
 
 Question

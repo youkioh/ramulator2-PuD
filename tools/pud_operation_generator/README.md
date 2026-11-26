@@ -520,6 +520,49 @@ python3 -m pip install -r tools/pud_operation_generator/requirements-check.txt
 python3 -m tools.pud_operation_generator --library-check
 ```
 
+## Fused dot-product operation and baseline pipeline
+
+The fused dot product is defined in
+[`docs/pud/decisions/pud-gemv-gemm-workload.md`](../../docs/pud/decisions/pud-gemv-gemm-workload.md)
+("Fused dot-product operation"). It is separate from the fourteen
+element-wise profiles above, which are unchanged, and it is not yet used by
+the GEMV, GEMM, or d/u generators.
+
+| Module | Contents |
+|---|---|
+| `majgraph.py` | Baseline pipeline: gate circuit -> MAJ3/NOT graph -> MAJ5 substitution -> primitive sequence. `int8_dot_product(d)` and `fp8_dot_product(format, d)` build a whole dot product; `int_add`, `int_multiply`, `accumulate`, `fp8_mul_fixed`, `fixed_to_fp32` build its parts. |
+| `amx_fp8_reference.py` | Scalar transcription of the Intel AMX-FP8 pseudocode, used as the FP8 reference. |
+| `widening.py`, `widening_fp8.py` | Accumulator widths and the hand-written Builder versions of the same operations (kept for comparison). |
+| `widening_fp32.py` | Chained binary32 accumulation with the existing `l4-gradual` adder (comparison only; about 7x slower). |
+| `widening_report.py` | Cost tables. |
+
+```python
+from tools.pud_operation_generator import majgraph as mg
+from tools.pud_operation_generator.fp8 import E4M3
+from tools.pud_operation_generator.lowering import lower_to_physical, make_default_physical_layout
+
+builder, _ = mg.compile_circuit(mg.fp8_dot_product(E4M3, 8))   # or mg.int8_dot_product(8)
+lowered = lower_to_physical(builder, make_default_physical_layout(builder))
+# inputs Q{i}_{bit}, K{i}_{bit}; outputs R0..R31; lowered.additional_temporary_rows
+```
+
+`builder` is an ordinary `Builder`, so the existing lowering, physical
+replay, and validation apply. `compile_circuit(..., full_adder=False)`,
+`rewrite_graph=False`, and `share_inverted=False` switch off the PRADA
+full-adder sequence, the graph rewrite, and the shared inverted value.
+
+```bash
+python3 -m tools.pud_operation_generator.widening_report      # cost tables
+python3 -m pytest tools/pud_operation_generator/tests/test_majgraph.py \
+    tools/pud_operation_generator/tests/test_widening.py \
+    tools/pud_operation_generator/tests/test_widening_fp8.py \
+    tools/pud_operation_generator/tests/test_widening_fp32.py
+```
+
+The default 1,024-row layout holds the inputs of up to `d = 32` pairs; pass a
+larger `local_row_count` to `make_default_physical_layout` to count rows for
+larger `d`.
+
 ## Tests
 
 From the Ramulator2 repository root:
