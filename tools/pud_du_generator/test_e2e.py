@@ -54,6 +54,18 @@ def test_measured_defaults_match_derivation():
         assert host_model.C_HI_DIAGNOSTIC[term][fmt] == sig3(value), name
 
 
+def test_measured_rates_respect_peaks_and_headline_size():
+    from experiments.host_kernels.derive_params import headline_check, peak_violations
+    params = host_model.host_params()
+    # No calibrated rate exceeds the measured asymptotic (L2-block) peak of its term and format.
+    assert peak_violations(params) == []
+    # The composed cost dispatch + work/rate reproduces the measured headline-size phases (>= 2,048
+    # instances per socket, every term and format) within 8%.
+    big = [r for r in headline_check() if r[4] >= 2048]
+    assert len(big) >= 40
+    assert all(abs(r[9]) < 8.0 for r in big), [r for r in big if abs(r[9]) >= 8.0]
+
+
 # Phase-5 host cycles (tCK 833 ps) of the assumed model, recorded from MODEL_VERSION phase5-2 before the
 # calibration: {(shape, format, (d,u)): [qkv_weights, score_accumulation, softmax_elementwise,
 # context_accumulation, projection_weights]} and the processor-only components.
@@ -104,9 +116,9 @@ def test_llama_host_bytes_and_cycles_by_hand():
     adds = w.layout.host_adds()
     assert adds["score"] == 16 * 4 * 2048 * 31 and adds["context"] == 16 * 4 * 128 * 511
     # Calibrated E4M3 rates (adds/ns per socket), one dispatch per host phase.
-    assert comps["host_softmax", "score_accumulation"]["ns"] == pytest.approx(adds["score"] * 8 / 779.0)
-    assert comps["host_proj", "context_accumulation"]["ns"] == pytest.approx(adds["context"] * 8 / 842.0)
-    assert comps["host_softmax", "softmax_elementwise"]["ns"] == pytest.approx(16 * 4 * 2048 * 8 / 201.0)
+    assert comps["host_softmax", "score_accumulation"]["ns"] == pytest.approx(adds["score"] * 8 / 638.0)
+    assert comps["host_proj", "context_accumulation"]["ns"] == pytest.approx(adds["context"] * 8 / 810.0)
+    assert comps["host_softmax", "softmax_elementwise"]["ns"] == pytest.approx(16 * 4 * 2048 * 8 / 138.0)
     for phase in ("host_qkv", "host_softmax", "host_proj"):
         assert comps[phase, "dispatch"]["ns"] == 15000.0 and comps[phase, "dispatch"]["kind"] == "dispatch"
     cycles = host_model.phase_cycles(comps.values())
@@ -127,12 +139,12 @@ def test_rates_are_format_keyed_scaled_and_disabled():
     p = host_model.host_params()
     c = _comps(host_model.pud_host_components(shape, w8.layout, p, TCK))
     adds = w8.layout.host_adds()
-    assert c["host_softmax", "score_accumulation"]["ns"] == pytest.approx(adds["score"] * 8 / 2250.0)
-    assert c["host_proj", "context_accumulation"]["ns"] == pytest.approx(adds["context"] * 8 / 2880.0)
-    assert c["host_softmax", "softmax_elementwise"]["ns"] == pytest.approx(2 * 16 * 8 / 209.0)
+    assert c["host_softmax", "score_accumulation"]["ns"] == pytest.approx(adds["score"] * 8 / 1130.0)
+    assert c["host_proj", "context_accumulation"]["ns"] == pytest.approx(adds["context"] * 8 / 2330.0)
+    assert c["host_softmax", "softmax_elementwise"]["ns"] == pytest.approx(2 * 16 * 8 / 142.0)
     w5 = workload_for("fp8-e5m2", 2, 2, L=16, G=1, n_inst=2)
     c5 = _comps(host_model.pud_host_components(shape, w5.layout, p, TCK))
-    assert c5["host_softmax", "score_accumulation"]["ns"] == pytest.approx(w5.layout.host_adds()["score"] * 8 / 781.0)
+    assert c5["host_softmax", "score_accumulation"]["ns"] == pytest.approx(w5.layout.host_adds()["score"] * 8 / 650.0)
     # host_rate_scale multiplies every rate; 0 disables every compute term but not the dispatch.
     half = _comps(host_model.pud_host_components(shape, w8.layout, host_model.host_params(dict(host_rate_scale=0.5)),
                                                  TCK))
@@ -156,8 +168,8 @@ def test_max_overlap_charges_excess_plus_tail():
     adds = w.layout.host_adds()
     p = host_model.host_params(dict(host_overlap="max"))
     tails = dict(score=0.01, context=0.02)
-    full_s = adds["score"] * 8 / 779.0
-    full_c = adds["context"] * 8 / 842.0
+    full_s = adds["score"] * 8 / 638.0
+    full_c = adds["context"] * 8 / 810.0
     # M (cycles) far above C: only the tail is charged.
     hidden = _comps(host_model.pud_host_components(shape, w.layout, p, TCK, overlap=dict(score=1e9, context=1e9),
                                                    tails=tails))
@@ -191,13 +203,13 @@ def test_baseline_compute_modes():
         return _comps(host_model.baseline_host_components(shape, 2048, G, 16, host_model.host_params(over), TCK,
                                                           fmt=fmt))
     m = comps("int8")
-    assert m["host_softmax", "score_mac"]["ns"] == pytest.approx(macs * 8 / 9120.0)
-    assert m["host_proj", "context_mac"]["ns"] == pytest.approx(macs * 8 / 10400.0)
-    assert m["host_softmax", "softmax_elementwise"]["ns"] == pytest.approx(16 * 4 * 2048 * 8 / 209.0)
-    assert comps("fp8-e4m3", G=1)["host_softmax", "score_mac"]["ns"] == pytest.approx(macs / 4 * 8 / 1250.0)
+    assert m["host_softmax", "score_mac"]["ns"] == pytest.approx(macs * 8 / 6130.0)
+    assert m["host_proj", "context_mac"]["ns"] == pytest.approx(macs * 8 / 7380.0)
+    assert m["host_softmax", "softmax_elementwise"]["ns"] == pytest.approx(16 * 4 * 2048 * 8 / 142.0)
+    assert comps("fp8-e4m3", G=1)["host_softmax", "score_mac"]["ns"] == pytest.approx(macs / 4 * 8 / 1050.0)
     assert comps("fp8-e5m2", G=8)["host_proj", "context_mac"]["ns"] == pytest.approx(2 * macs * 8 / 4550.0)
     # Unmeasured G: the next measured G above it (G = 2 -> the G = 4 rate).
-    assert host_model.baseline_rate(host_model.host_params(), "score", "int8", 2) == 9120.0
+    assert host_model.baseline_rate(host_model.host_params(), "score", "int8", 2) == 6130.0
     assert host_model.baseline_rate(host_model.host_params(), "score", "int8", 16) == 10200.0
     naive = comps("fp8-e4m3", baseline_compute="naive")
     assert naive["host_softmax", "score_mac"]["ns"] == pytest.approx(macs * 8 / 82.5)
@@ -216,7 +228,7 @@ def test_gemv_compute_bound_and_transposition():
     assert macs["qkv"] == 4 * 4096 * 96 * 128 / 8 and macs["projection"] == 4 * 32 * 128 * 4096 / 8
     on = _comps(host_model.pud_host_components(shape, w.layout, host_model.host_params(dict(gemv_compute_bound="on")),
                                                TCK))
-    comp = macs["qkv"] * 8 / 14600.0
+    comp = macs["qkv"] * 8 / 14400.0
     assert on["host_qkv", "qkv_compute_bound"]["ns"] == pytest.approx(comp)
     assert on["host_qkv", "qkv_compute_bound"]["kind"] == "gemv_compute"
     mem = on["host_qkv", "qkv_weights"]["ns"]
@@ -228,7 +240,7 @@ def test_gemv_compute_bound_and_transposition():
     fp8 = workload_for("fp8-e4m3", 2, 2, shape="gpt3-6.7b")
     on8 = _comps(host_model.pud_host_components(shape, fp8.layout,
                                                 host_model.host_params(dict(gemv_compute_bound="on")), TCK))
-    assert on8["host_proj", "projection_compute_bound"]["ns"] == pytest.approx(macs["projection"] * 8 / 7430.0)
+    assert on8["host_proj", "projection_compute_bound"]["ns"] == pytest.approx(macs["projection"] * 8 / 6910.0)
     # CPU transposition (V -> H) of the read-back only, one dispatch per transpose phase.
     ctx = e2e.host_context(w)
     assert set(ctx["transposes"]) == {"transpose_rd_score_ps_0", "transpose_rd_context_ps_0"}
@@ -240,6 +252,33 @@ def test_gemv_compute_bound_and_transposition():
     assert not any(k[0].startswith("transpose_wr") for k in c)
     with pytest.raises(ValueError, match="transpose"):
         host_model.pud_host_components(shape, w.layout, tp, TCK)
+
+
+def test_transfer_dispatch_option():
+    shape = SHAPES["llama3.1-8b"]
+    w = workload_for("fp8-e4m3", 4, 8, shape="llama3.1-8b")
+    ctx = e2e.host_context(w)
+    # One label per WR/RD phase: the KV append, G input writes and G read-backs per kind.
+    assert len(ctx["transfers"]) == 1 + 4 * 4
+    assert set(ctx["transfers"]) <= {p.label for p in w.phases if p.kind == "transpose"}
+    off = host_model.pud_host_components(shape, w.layout, host_model.host_params(), TCK,
+                                         transfers=ctx["transfers"])
+    assert not any(c["component"] == "transfer_dispatch" for c in off)
+    on_p = host_model.host_params(dict(transfer_dispatch="on"))
+    on = host_model.pud_host_components(shape, w.layout, on_p, TCK, transfers=ctx["transfers"])
+    td = [c for c in on if c["component"] == "transfer_dispatch"]
+    assert [c["phase"] for c in td] == ctx["transfers"]
+    assert all(c["ns"] == 15000.0 and c["kind"] == "dispatch" for c in td)
+    with pytest.raises(ValueError, match="transfer"):
+        host_model.pud_host_components(shape, w.layout, on_p, TCK)
+    b = host_model.baseline_host_components(shape, 2048, 4, 16, on_p, TCK, fmt="fp8-e4m3")
+    assert [c["phase"] for c in b if c["component"] == "transfer_dispatch"] == ["host_qkv", "host_softmax",
+                                                                                "host_proj"]
+    # Default configurations do not store the option, so their cache keys are unchanged.
+    assert "transfer_dispatch" not in e2e.make_config("llama3.1-8b")["host"]
+    assert e2e.make_config("llama3.1-8b", host=dict(transfer_dispatch="on"))["host"]["transfer_dispatch"] == "on"
+    with pytest.raises(ValueError):
+        host_model.host_params(dict(transfer_dispatch="yes"))
 
 
 def test_tail_fractions_from_the_phase_plan():

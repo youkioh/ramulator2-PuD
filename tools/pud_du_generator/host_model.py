@@ -25,6 +25,10 @@ phase              component                   time (``host_overlap = "sum"``)
                    ``projection_compute_bound`` optional GEMV ISA-peak bound
 ``transpose_rd_*`` ``dispatch`` + ``transpose`` only with ``transposition = "cpu_v2h"``:
                                                ``bytes * C_sys / rate_transpose_v2h``
+``transpose_*``    ``transfer_dispatch``       only with ``transfer_dispatch = "on"``: one
+                                               ``host_dispatch_ns`` per WR/RD phase, in the
+                                               transpose phase before a WR / after an RD
+                                               (processor-only: in the adjacent host phase)
 =================  ==========================  ==========================================
 
 ``h = H_kv / C_sys``. The weight terms use the shape's dimensions (``G =
@@ -55,16 +59,23 @@ DISPATCH_SPIN_NS = 2110.0       # [M] spinning-worker dispatch + barrier (option
 HOST_OVERLAPS = ("sum", "max")
 BASELINE_COMPUTES = ("measured", "naive", "none")
 TRANSPOSITIONS = ("ideal", "cpu_v2h")
+TRANSFER_DISPATCHES = ("off", "on")
+# Parameters stored in a configuration only when they differ from their default, so the cache keys of
+# configurations that predate them are unchanged (e2e.make_config).
+OMIT_WHEN_DEFAULT = ("transfer_dispatch",)
 _KH = "experiments/host_kernels/data/summary.csv (stage 1, 2026-11-24; EPYC 9335, 32 pinned cores, 512-bit)"
-_FIT = "LS fit of t - dispatch = work/rate over every measured shape and (d,u), C_lo; " + _KH
+_KH_HEAD = ("experiments/host_kernels/data/headline/summary.csv (headline-size unit, 2026-11-26; 768-3,072 "
+            "instances per socket; EPYC 9335, 32 pinned cores, 512-bit)")
+_FIT = ("LS fit of t - dispatch = work/rate over the C_lo phases with >= 768 instances per socket (every shape; "
+        "(4,4) for the accumulation), capped at the measured L2-block peak; " + _KH_HEAD)
 
 
 def _rate_entries():
     """[M] calibrated rates (values = derive_params.derive() to 3 s.f.)."""
     values = {
-        "rate_acc_score": {"e4m3": 779.0, "e5m2": 781.0, "int8": 2250.0},
-        "rate_acc_context": {"e4m3": 842.0, "e5m2": 835.0, "int8": 2880.0},
-        "rate_softmax": {"e4m3": 201.0, "e5m2": 199.0, "int8": 209.0},
+        "rate_acc_score": {"e4m3": 638.0, "e5m2": 650.0, "int8": 1130.0},
+        "rate_acc_context": {"e4m3": 810.0, "e5m2": 798.0, "int8": 2330.0},
+        "rate_softmax": {"e4m3": 138.0, "e5m2": 134.0, "int8": 142.0},
     }
     units = {"rate_acc_score": "adds/ns/socket", "rate_acc_context": "adds/ns/socket",
              "rate_softmax": "elements/ns/socket"}
@@ -76,20 +87,21 @@ def _rate_entries():
         for fmt, value in by_fmt.items():
             out[f"{term}_{fmt}"] = (value, units[term], "[M]", f"H §10 calibration: {what[term]}, {fmt}; {_FIT}")
     base = {
-        "score": {"e4m3": (1250.0, 3600.0, 4950.0), "e5m2": (1220.0, 3520.0, 4930.0),
-                  "int8": (3970.0, 9120.0, 10200.0)},
-        "context": {"e4m3": (1180.0, 3360.0, 4630.0), "e5m2": (1140.0, 3270.0, 4550.0),
-                    "int8": (4550.0, 10400.0, 13700.0)},
+        "score": {"e4m3": (1050.0, 3020.0, 4950.0), "e5m2": (1040.0, 2990.0, 4930.0),
+                  "int8": (2240.0, 6130.0, 10200.0)},
+        "context": {"e4m3": (918.0, 2790.0, 4630.0), "e5m2": (906.0, 2790.0, 4550.0),
+                    "int8": (2220.0, 7380.0, 13700.0)},
     }
     kernel = {"int8": "AVX-512 VNNI vpdpbusd", "e4m3": "FP8->BF16 decode + vdpbf16ps",
               "e5m2": "FP8->BF16 decode + vdpbf16ps"}
     for term, by_fmt in base.items():
         for fmt, by_g in by_fmt.items():
             for G, value in zip(BASELINE_G, by_g):
+                rule = (f"{_FIT} (shape of that G)" if G in (1, 4) else
+                        f"work/(t - dispatch) at the 128-instance llama3.1-70b shape (excluded shape), C_lo; {_KH}")
                 out[f"rate_base_{term}_{fmt}_g{G}"] = (
                     value, "MACs/ns/socket", "[M]",
-                    f"H §10 calibration: processor-only {term} dot products ({kernel[fmt]}), G = {G}; "
-                    f"work/(t - dispatch) at the measured shape of that G, C_lo; {_KH}")
+                    f"H §10 calibration: processor-only {term} dot products ({kernel[fmt]}), G = {G}; {rule}")
     for term, (i8, fp8) in (("score", (79.7, 82.5)), ("context", (52.5, 55.7))):
         out[f"rate_naive_{term}_int8"] = (i8, "MACs/ns/socket", "[M]",
                                           f"naive scalar {term} loop, INT8, llama3.1-8b only (applied to every G); {_KH}")
@@ -124,10 +136,14 @@ HOST_DEFAULTS = {
                            "H §10 calibration: 'on' adds a compute bound to the QKV / projection weight GEMVs "
                            "at rate_gemv_<fmt> (composed with the memory term by host_overlap); a bound, not a "
                            "measurement"),
-    "rate_gemv_int8": (14600.0, "MACs/ns/socket", "[M]",
+    "rate_gemv_int8": (14400.0, "MACs/ns/socket", "[M]",
                        "register-only vpdpbusd instruction peak (bound, not a GEMV measurement); " + _KH),
-    "rate_gemv_fp8": (7430.0, "MACs/ns/socket", "[M]",
+    "rate_gemv_fp8": (6910.0, "MACs/ns/socket", "[M]",
                       "register-only vdpbf16ps instruction peak, FP8 decode not charged (bound); " + _KH),
+    "transfer_dispatch": ("off", "-", "[P]",
+                          "H §10 calibration: 'on' charges one host_dispatch_ns per WR/RD transfer phase "
+                          "(1 + 4G per PuD step, 3 per processor-only step; serial, after the RD / before the "
+                          "WR); 'off' (default) leaves the host-side issue of transfers uncharged (disclosed)"),
     "transposition": ("ideal", "-", "[U]",
                       "H §2: 'ideal' (0 time, 0 energy, [U]); 'cpu_v2h' [P] sensitivity: CPU software "
                       "transposition of the read-back partial sums only (V->H measured; the H->V writes stay 0)"),
@@ -163,7 +179,8 @@ def legacy_overrides(fmt):
 
 
 _CHOICES = dict(host_overlap=HOST_OVERLAPS, baseline_compute=BASELINE_COMPUTES,
-                gemv_compute_bound=("off", "on"), transposition=TRANSPOSITIONS)
+                gemv_compute_bound=("off", "on"), transposition=TRANSPOSITIONS,
+                transfer_dispatch=TRANSFER_DISPATCHES)
 
 
 def host_params(overrides=None):
@@ -187,8 +204,14 @@ def host_params(overrides=None):
 
 def assumption_table(params):
     """{name: {value, unit, label, source, default}} for the result record."""
-    return {name: dict(value=params[name], unit=unit, label=label, source=source, default=default)
+    return {name: dict(value=params.get(name, default), unit=unit, label=label, source=source, default=default)
             for name, (default, unit, label, source) in HOST_DEFAULTS.items()}
+
+
+def stored_params(params):
+    """``params`` without the ``OMIT_WHEN_DEFAULT`` entries that equal their default (configuration form)."""
+    return {name: value for name, value in params.items()
+            if not (name in OMIT_WHEN_DEFAULT and value == HOST_DEFAULTS[name][0])}
 
 
 def memory_bound_ns(nbytes, params):
@@ -262,6 +285,14 @@ def _dispatch(phase, params, tck_ps):
     return _component(phase, "dispatch", params["host_dispatch_ns"], tck_ps, kind="dispatch")
 
 
+def _transfer_dispatches(labels, params, tck_ps):
+    """``transfer_dispatch = "on"``: one dispatch per WR/RD phase, charged in the phase ``labels`` names."""
+    if params.get("transfer_dispatch", "off") != "on":
+        return []
+    return [_component(label, "transfer_dispatch", params["host_dispatch_ns"], tck_ps, kind="dispatch")
+            for label in labels]
+
+
 def _weights(phase, name, shape, nbytes, macs, fmt, params, tck_ps):
     """Weight-GEMV memory term (H §5) and the optional compute bound composed by host_overlap."""
     mem = memory_bound_ns(nbytes, params)
@@ -275,14 +306,17 @@ def _weights(phase, name, shape, nbytes, macs, fmt, params, tck_ps):
     return out
 
 
-def pud_host_components(shape, layout, params, tck_ps, *, overlap=None, tails=None, transposes=None):
+def pud_host_components(shape, layout, params, tck_ps, *, overlap=None, tails=None, transposes=None,
+                        transfers=None):
     """Host components of the PuD step (list of dicts with phase, component, kind, ns, cycles).
 
     ``overlap`` = {"score", "context": cycles of the RD phases the term may
     overlap} and ``tails`` = {"score", "context": fraction of the term's work
     in the last-arriving records} are needed for ``host_overlap = "max"``;
     ``transposes`` = {transpose-phase label: bytes} of the read-back
-    transposes for ``transposition = "cpu_v2h"``.
+    transposes for ``transposition = "cpu_v2h"``; ``transfers`` = the
+    transpose-phase labels adjacent to every WR/RD phase (one per transfer
+    phase) for ``transfer_dispatch = "on"``.
     """
     f = _fmt(layout.fmt)
     nb = host_bytes(shape, params)
@@ -309,6 +343,10 @@ def pud_host_components(shape, layout, params, tck_ps, *, overlap=None, tails=No
             out += [_dispatch(label, params, tck_ps),
                     _component(label, "transpose", rate_ns(nbytes, params["rate_transpose_v2h"], params),
                                tck_ps, kind="transpose", bytes=nbytes)]
+    if params.get("transfer_dispatch", "off") == "on":
+        if transfers is None:
+            raise ValueError("transfer_dispatch = 'on' needs the transfer phases' transpose labels")
+        out += _transfer_dispatches(transfers, params, tck_ps)
     return out
 
 
@@ -354,6 +392,8 @@ def baseline_host_components(shape, L, G, n_inst, params, tck_ps, *, fmt, overla
                         params, tck_ps, "context", overlap, tails)]
     out += _weights("host_proj", "projection", shape, nb["projection"], gmacs["projection"], fmt,
                     params, tck_ps)
+    # wr_kv_append follows host_qkv; rd_k / rd_v precede host_softmax / host_proj.
+    out += _transfer_dispatches(("host_qkv", "host_softmax", "host_proj"), params, tck_ps)
     return out
 
 

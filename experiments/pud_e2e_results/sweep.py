@@ -214,6 +214,9 @@ def series_definitions():
         for du, k in (((1, 16), 1), ((4, 4), 4), ((4, 4), 8), ((4, 4), 16)):
             add("transposition=cpu_v2h", du, k, host=dict(transposition="cpu_v2h"))
             add("host_overlap=max", du, k, host=dict(host_overlap="max"))
+            # Host-side dispatch of the WR/RD transfer phases (uncharged by default, H §10).
+            add("transfer_dispatch=on", du, k, host=dict(transfer_dispatch="on"))
+            add("transfer_dispatch=on,host_overlap=max", du, k, host=dict(transfer_dispatch="on", host_overlap="max"))
         for du, k in (((1, 16), 1), ((4, 4), 16)):
             for scale in (0, 0.25, 4):
                 for rule in ("sum", "max"):

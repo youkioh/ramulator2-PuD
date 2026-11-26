@@ -36,9 +36,10 @@ from .workload import DuWorkload
 
 RESULT_SCHEMA = "pud-e2e-result"
 RESULT_SCHEMA_VERSION = 1
-MODEL_VERSION = "phase5-3"   # bump when a change alters cached results (phase5-1: fair v3 burst admission;
+MODEL_VERSION = "phase5-4"   # bump when a change alters cached results (phase5-1: fair v3 burst admission;
                              # phase5-2: PuDEnergy n_energy_fraction default 0.504 -> 0.88;
-                             # phase5-3: calibrated host model, H §10 "Host-compute calibration")
+                             # phase5-3: calibrated host model, H §10 "Host-compute calibration";
+                             # phase5-4: host rates refitted at the headline size (768-3,072 instances))
 TRACE_WINDOW_CK_DEFAULT = 256  # [P] energy window trace for per-phase attribution
 BASELINES = ("none", "analytical", "simulated")
 MAX_OVERLAP_PASSES = 4  # host_overlap = "max": simulate until the injected HOST cycles are consistent
@@ -119,7 +120,8 @@ def make_config(shape, fmt="fp8-e4m3", du=(4, 8), k=1, *, arith_variant="l0", op
         arith_variant=arith_variant,
         optimized_add=bool(optimized_add) if arith_variant != "l0" else False,
         transfer_granularity=transfer_granularity, refresh=bool(refresh),
-        host=params, energy=dict(energy or {}), trace_window_ck=int(trace_window_ck), **optional)
+        host=host_model.stored_params(params), energy=dict(energy or {}), trace_window_ck=int(trace_window_ck),
+        **optional)
 
 
 def _canonical(obj):
@@ -225,7 +227,9 @@ def host_context(workload):
         tails[kind] = _tail_fraction(phases[-1].chains(lay)) / len(phases)
     transposes = {p.label: p.bytes for p in workload.phases
                   if p.kind == "transpose" and p.label.startswith("transpose_rd_")}
-    return dict(rd_labels=rd_labels, tails=tails, transposes=transposes)
+    # The transpose phase before every WR and after every RD (transfer_dispatch = "on").
+    transfers = ["transpose_" + p.label for p in workload.phases if p.kind in ("wr", "rd")]
+    return dict(rd_labels=rd_labels, tails=tails, transposes=transposes, transfers=transfers)
 
 
 def _measured_overlap(labels_by_kind, phase_records, stats):
@@ -333,7 +337,7 @@ def predict_candidates(config_template, cache_path):
                         for kind, labels in ctx["rd_labels"].items()}
         components = host_model.pud_host_components(config_template["shape_dims"], workload.layout,
                                                      params, tck_ps, overlap=predicted_rd, tails=ctx["tails"],
-                                                     transposes=ctx["transposes"])
+                                                     transposes=ctx["transposes"], transfers=ctx["transfers"])
         pred = predict(workload, host_model.phase_cycles(components), params,
                        primitive_costs(workload, cache_path), tck_ps)
         out.append(dict(d=d, u=u, rows=workload.layout.row_budget["rows"],
@@ -578,7 +582,8 @@ def compose(config, root, *, baseline_mode="simulated", predictor=False, force=F
 
     def host(overlap):
         return host_model.pud_host_components(config["shape_dims"], workload.layout, params, tck_ps,
-                                              overlap=overlap, tails=ctx["tails"], transposes=ctx["transposes"])
+                                              overlap=overlap, tails=ctx["tails"], transposes=ctx["transposes"],
+                                              transfers=ctx["transfers"])
 
     shape_arg = dict(config["shape_dims"], name=config["shape"])
 

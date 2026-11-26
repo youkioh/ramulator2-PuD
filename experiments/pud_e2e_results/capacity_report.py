@@ -240,6 +240,115 @@ def fig_capacity(cap, proc, path):
     plt.close(fig)
 
 
+def _sens(sens, r, tag):
+    return next((x for x in sens if (x["shape"], x["d_s"], x["u_s"], x["k"]) == (r["shape"], r["d_s"], r["u_s"], r["k"])
+                 and x["sensitivity"] == tag), None)
+
+
+def _rules(r, sens):
+    """(PuD, proc) step ns and FLOPS/J (layer+host, layer) under sum/sum, max/max and PuD sum vs proc max."""
+    m = _sens(sens, r, "host_overlap=max")
+    if m is None:
+        return None
+    out = {}
+    for name, pud, base in (("sum/sum", r, r), ("max/max", m, m), ("PuD sum / proc max", r, m)):
+        out[name] = dict(pud_ns=pud["latency.ns"], proc_ns=base["baseline.latency.ns"],
+                         speed=base["baseline.latency.ns"] / pud["latency.ns"],
+                         pud_fj_host=pud["flops_per_j.layer_with_host"],
+                         proc_fj_host=base["baseline.flops_per_j.layer_with_host"],
+                         pud_fj=pud["flops_per_j.layer"], proc_fj=base["baseline.flops_per_j.layer"])
+    return out
+
+
+def t_rules(cap, sens):
+    """M1/M5 headline: the best sum point of each k under both composition rules and the asymmetric pairing."""
+    out = []
+    for shape in SHAPES:
+        for k in (1, 4, 8, 16):
+            r = best_by(cap, shape=shape, k=k)
+            rules = _rules(r, sens) if r else None
+            if not rules:
+                continue
+            td = {rule: _sens(sens, r, tag) for rule, tag in (("sum", "transfer_dispatch=on"),
+                                                                ("max", "transfer_dispatch=on,host_overlap=max"))}
+            cells = [shape, k, f"({r['d_s']},{r['u_s']})", r["B"]]
+            for name in ("sum/sum", "max/max", "PuD sum / proc max"):
+                x = rules[name]
+                cells.append(f"{us(x['proc_ns'])} / {us(x['pud_ns'])} = **{x['speed']:.3f}**")
+            for rule in ("sum", "max"):
+                t = td[rule]
+                cells.append(f"{t['comparison.speedup_vs_simulated']:.3f}" if t else "-")
+            out.append(cells)
+    return table(["shape", "k", "best (d,u) (sum)", "B", "sum/sum: proc us / PuD us = speed",
+                  "max/max", "PuD sum vs proc max", "transfer dispatch on, sum/sum", "..., max/max"], out)
+
+
+def t_rules_energy(cap, sens):
+    """Layer FLOPS/J per channel with and without the modeled host energy under each composition pairing."""
+    out = []
+    for shape in SHAPES:
+        for k in (1, 4, 8, 16):
+            r = best_by(cap, shape=shape, k=k)
+            rules = _rules(r, sens) if r else None
+            if not rules:
+                continue
+            cells = [shape, k, f"({r['d_s']},{r['u_s']})"]
+            for name in ("sum/sum", "max/max", "PuD sum / proc max"):
+                x = rules[name]
+                cells.append(f"{x['pud_fj_host'] / 1e9:.2f} / {x['proc_fj_host'] / 1e9:.2f} "
+                             f"({x['pud_fj_host'] / x['proc_fj_host']:.2f}x)")
+            for name in ("sum/sum", "max/max", "PuD sum / proc max"):
+                x = rules[name]
+                cells.append(f"{x['pud_fj'] / 1e9:.1f} / {x['proc_fj'] / 1e9:.1f} ({x['pud_fj'] / x['proc_fj']:.2f}x)")
+            out.append(cells)
+    return table(["shape", "k", "(d,u)", "layer+host GFLOPS/J PuD / proc: sum/sum", "max/max", "PuD sum vs proc max",
+                  "DRAM-only (layer, no host) GFLOPS/J: sum/sum", "max/max", "PuD sum vs proc max"], out)
+
+
+def t_energy_split(cap):
+    """Per-channel energy per step at the best points: DRAM (incl. analytical weight traffic) vs modeled host."""
+    out = []
+    for shape in SHAPES:
+        for k in (1, 16):
+            r = best_by(cap, shape=shape, k=k)
+            dram = r["energy_nj.dram_total"] + r["energy_nj.host_traffic_dram_analytical"]
+            out.append([shape, k, f"({r['d_s']},{r['u_s']})", f"{dram / 1e6:.1f}", f"{r['energy_nj.host'] / 1e6:.1f}",
+                        f"{r['baseline.energy_nj.dram_total'] / 1e6:.1f}", f"{r['baseline.energy_nj.host'] / 1e6:.1f}"])
+    return table(["shape", "k", "(d,u)", "PuD DRAM mJ (layer)", "PuD host mJ", "proc DRAM mJ (core)", "proc host mJ"],
+                 out)
+
+
+def fig_rate_axis(axis, path):
+    """PuD/processor-only speed (same batch, best (d,u)) along the host-rate axis, the calibrated point marked."""
+    _setup()
+    import matplotlib.pyplot as plt
+    fig, axes = plt.subplots(1, len(SHAPES), figsize=(10, 3.6), sharey=False)
+    for ax, shape in zip(axes, SHAPES):
+        for i, k in enumerate((1, 4, 8, 16)):
+            for rule, style in (("sum", "-"), ("max", "--")):
+                pts = sorted((float(r["host_rate_scale"]), r["speedup"]) for r in axis
+                             if r["shape"] == shape and r["rule"] == rule and r["k"] == k
+                             and str(r["host_rate_scale"]) != "inf")
+                if pts:
+                    ax.plot([p[0] for p in pts], [p[1] for p in pts], style, color=COLORS[i], linewidth=2,
+                            marker="o", markersize=4, label=f"k={k} {rule}")
+        ax.axvline(1.0, color=INK, linewidth=0.8, linestyle=":")
+        ax.annotate("calibrated\n(measured)", (1.0, ax.get_ylim()[1]), fontsize=7, color=MUTED, ha="left",
+                    va="top", xytext=(3, -2), textcoords="offset points")
+        ax.axhline(1.0, color=MUTED, linewidth=0.8)
+        ax.set_xscale("log", base=2)
+        _style(ax)
+        ax.set_xlabel("host compute rate (x calibrated EPYC 9335 rates)", fontsize=8, color=MUTED)
+        ax.set_ylabel("PuD / processor-only speed (same B)", fontsize=8, color=MUTED)
+        ax.set_title(f"{shape}, capacity-derived batch", fontsize=9, color=INK)
+    axes[0].legend(fontsize=6.5, frameon=False, ncol=2)
+    fig.suptitle("Host-rate axis (recomposed; solid = sum, dashed = max; calibrated host, hypothetical pairing "
+                 "with simulated DDR4-2400)", fontsize=8.5, color=INK)
+    fig.tight_layout(rect=(0, 0, 1, 0.93))
+    _save(fig, path)
+    plt.close(fig)
+
+
 def t_rate_axis_cap(axis):
     """Best (d,u) by throughput and PuD/processor-only speed (same B) along the host-rate axis."""
     out = []
@@ -323,12 +432,19 @@ def main():
         print("\n## Break-even at the capacity-derived batch (nearest over gpt3/8b, k <= 16)\n" + t_breakeven(be))
     sens = load("cap-sens-r512")
     if sens:
+        for r in sens:
+            r["shape"] = C.base_shape(r["shape"])
+        print("\n## Composition rules at the best points (headline)\n" + t_rules(cap, sens))
+        print("\n## FLOPS/J with and without host under each pairing\n" + t_rules_energy(cap, sens))
+        print("\n## Energy split per channel and step\n" + t_energy_split(cap))
         print("\n## Sensitivities at the capacity-derived batch\n" + t_sens_cap(sens, cap))
     fmts = load("cap-formats-r512")
     if fmts:
         print("\n## Formats and corrected FP8 at the capacity-derived batch\n" + t_formats_cap(fmts, cap))
     FIG.mkdir(exist_ok=True)
     fig_capacity(cap, proc, FIG / "capacity-throughput.svg")
+    if axis:
+        fig_rate_axis(axis, FIG / "capacity-rate-axis.svg")
     return 0
 
 
