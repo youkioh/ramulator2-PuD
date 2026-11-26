@@ -125,7 +125,16 @@ class DRAMDevice {
   // "token"/"token_primary" charge each PuD command its ACT-equivalent
   // weight (pud_activation_weights) x k (or x (0.496+0.504k)) against the
   // same four-per-nFAW budget, without nRRD for PuD commands.
-  void configure_pud_activation_window(const std::string& mode, const std::string& weights = "1,1,1,1,0,0");
+  // "primitive"/"primitive_rrd" charge one unit per PuD compute Request (at
+  // its first command) of weight k^pud_activation_k_exponent; a charge of
+  // weight w holds one of the four nFAW slots for ceil(w x nFAW) cycles.
+  // "primitive_rrd" also spaces those charges by nRRD_S/nRRD_L across Banks.
+  // This is the amortised reading (one k-subarray primitive = one big-page
+  // ACT). "primitive_strict"/"primitive_strict_rrd" are the strict reading (k
+  // simultaneous ACTs): the weight must fit in the remaining four-per-nFAW
+  // budget and a weight above four is rejected (never issuable).
+  void configure_pud_activation_window(const std::string& mode, const std::string& weights = "1,1,1,1,0,0",
+                                       double k_exponent = 1.0);
 
   // Compute flat bank index from addr_vec
   int get_flat_bank_id(const AddrVec_t& addr_vec) const;
@@ -189,7 +198,10 @@ class DRAMDevice {
   // Activation ledger of configure_pud_activation_window (inactive when
   // m_act_window_mode == 0). Per flat Bank: last activation issue; per Rank:
   // expiry cycles of the activation units still inside an nFAW window.
-  int m_act_window_mode = 0;  // 0 exempt, 1 sense, 2 sense_k, 3 all, 4 all_k, 5 token, 6 token_primary
+  // 0 exempt, 1 sense, 2 sense_k, 3 all, 4 all_k, 5 token, 6 token_primary, 7 primitive, 8 primitive_rrd,
+  // 9 primitive_strict, 10 primitive_strict_rrd
+  int m_act_window_mode = 0;
+  double m_act_k_exponent = 1.0;
   int m_act_cmd = -1, m_act_nRRDS = 0, m_act_nRRDL = 0, m_act_nFAW = 0;
   int m_act_banks_per_group = 1, m_act_banks_per_rank = 1;
   std::vector<Clk_t> m_act_last;

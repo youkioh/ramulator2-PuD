@@ -22,6 +22,7 @@ class PRAC(Component):
     pud_salp_local_edge_penalty = Param(int, default=0)
     pud_activation_window = Param(str, default='exempt')
     pud_activation_weights = Param(str, default='1,1,1,1,0,0')
+    pud_activation_k_exponent = Param(float, default=1.0, cpp_type="double")
     write_completion_delay = Param(bool, default=False)
     abo_threshold = Param(int, default=512)
     abo_act_ns = Param(int, default=180)

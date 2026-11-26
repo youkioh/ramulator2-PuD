@@ -1,6 +1,7 @@
 #include "ramulator/dram/device.h"
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 
@@ -249,16 +250,23 @@ bool DRAMDevice::check_timing(int command, const AddrVec_t& addr_vec, Clk_t clk)
           activation_window_ready(get_flat_bank_id(addr_vec), 1, clk, true));
 }
 
-void DRAMDevice::configure_pud_activation_window(const std::string& mode, const std::string& weights) {
-  static const char* const kModes[] = {"exempt", "sense", "sense_k", "all", "all_k", "token", "token_primary"};
+void DRAMDevice::configure_pud_activation_window(const std::string& mode, const std::string& weights,
+                                                 double k_exponent) {
+  static const char* const kModes[] = {"exempt", "sense", "sense_k", "all", "all_k", "token", "token_primary",
+                                       "primitive", "primitive_rrd", "primitive_strict", "primitive_strict_rrd"};
   int found = -1;
-  for (int i = 0; i < 7; ++i) {
+  for (int i = 0; i < 11; ++i) {
     if (mode == kModes[i]) found = i;
   }
   if (found < 0) {
     throw std::runtime_error(
-        "pud_activation_window must be one of exempt, sense, sense_k, all, all_k, token, token_primary");
+        "pud_activation_window must be one of exempt, sense, sense_k, all, all_k, token, token_primary, "
+        "primitive, primitive_rrd, primitive_strict, primitive_strict_rrd");
   }
+  if (!(k_exponent >= 0.0) || k_exponent > 4.0) {
+    throw std::runtime_error("pud_activation_k_exponent must be in [0, 4]");
+  }
+  m_act_k_exponent = k_exponent;
   // Token weights in ACT-equivalents (a conventional ACT is 1), in the order
   // ACT_PUD, ACT_PUD_OC, ACT_PUD_S, ACT_PUD_S_OC, N, terminal PRE.
   m_act_weights.clear();
@@ -306,6 +314,12 @@ double DRAMDevice::pud_activation_units(const Request& req, const PuDOccurrence&
   const auto a = occurrence.action;
   const auto& operands = req.pud_locations->operands;
   const int k = operands.empty() ? 1 : operands.front().location.origin.subarray_count;
+  if (m_act_window_mode >= 7) {
+    // Per primitive: one charge per compute Request, at its first command
+    // (occurrence 0, the only ACT_PUD_OC / ACT_PUD_S_OC of the Request), of
+    // weight k^alpha (pud_activation_k_exponent).
+    return occurrence.index == 0 ? std::pow(static_cast<double>(k), m_act_k_exponent) : 0.0;
+  }
   if (m_act_window_mode >= 5) {  // token: per-command ACT-equivalents, scaled by k
     int slot = -1;
     switch (a) {
@@ -333,8 +347,9 @@ bool DRAMDevice::activation_window_ready(int flat_bank, double units, Clk_t clk,
   if (units <= 0) return true;
   const int rank = flat_bank / m_act_banks_per_rank;
   // nRRD_S / nRRD_L to activations of other Banks (same-Bank spacing is the
-  // command's own Bank/PRADA timing). Token modes budget charge only.
-  if (m_act_window_mode < 5 || conventional) {
+  // command's own Bank/PRADA timing). Token and "primitive" modes budget
+  // the window only; "primitive_rrd" also spaces PuD charges by nRRD.
+  if (m_act_window_mode < 5 || m_act_window_mode == 8 || m_act_window_mode == 10 || conventional) {
     const int group = flat_bank / m_act_banks_per_group;
     for (int b = rank * m_act_banks_per_rank; b < (rank + 1) * m_act_banks_per_rank; ++b) {
       if (b == flat_bank || m_act_last[b] < 0) continue;
@@ -349,6 +364,17 @@ bool DRAMDevice::activation_window_ready(int flat_bank, double units, Clk_t clk,
   for (const auto& [e, w] : m_act_expiry[rank]) {
     if (e > clk) live += w;
   }
+  // Amortised primitive modes: each charge holds one of the four slots for
+  // w x nFAW (w = 1: the JEDEC window; uniform w: four charges per stretched
+  // window). Strict primitive modes: the whole weight must fit in the
+  // remaining budget of four per nFAW; a weight above four can never issue.
+  if (m_act_window_mode == 7 || m_act_window_mode == 8) return live + 1.0 <= 4.0 + 1e-9;
+  if (m_act_window_mode >= 9) {
+    if (units > 4.0 + 1e-9) {
+      throw std::runtime_error("pud_activation_window strict: a primitive weight above four ACTs never fits in nFAW");
+    }
+    return live + units <= 4.0 + 1e-9;
+  }
   return live + std::min(units, 4.0) <= 4.0 + 1e-9;
 }
 
@@ -357,6 +383,14 @@ void DRAMDevice::record_activation(int flat_bank, double units, Clk_t clk) {
   m_act_last[flat_bank] = clk;
   auto& expiry = m_act_expiry[flat_bank / m_act_banks_per_rank];
   std::erase_if(expiry, [clk](const std::pair<Clk_t, double>& e) { return e.first <= clk; });
+  if (m_act_window_mode == 7 || m_act_window_mode == 8) {
+    expiry.emplace_back(clk + static_cast<Clk_t>(std::ceil(m_act_nFAW * units - 1e-9)), 1.0);
+    return;
+  }
+  if (m_act_window_mode >= 9) {
+    expiry.emplace_back(clk + static_cast<Clk_t>(m_act_nFAW), units);
+    return;
+  }
   for (int i = 0; units > 1e-12; ++i, units -= 4.0) {
     expiry.emplace_back(clk + static_cast<Clk_t>(m_act_nFAW) * (i + 1), std::min(units, 4.0));
   }

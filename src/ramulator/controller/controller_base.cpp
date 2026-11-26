@@ -160,6 +160,8 @@ void ControllerBase::init_base() {
   RAMULATOR_PARSE_PARAM(pud_activation_window, std::string, "pud_activation_window").default_val("exempt");
   std::string pud_activation_weights = "1,1,1,1,0,0";
   RAMULATOR_PARSE_PARAM(pud_activation_weights, std::string, "pud_activation_weights").default_val("1,1,1,1,0,0");
+  double pud_activation_k_exponent = 1.0;
+  RAMULATOR_PARSE_PARAM(pud_activation_k_exponent, double, "pud_activation_k_exponent").default_val(1.0);
   RAMULATOR_PARSE_PARAM(m_write_completion_delay, bool, "write_completion_delay").default_val(false);
   if (m_pud_subarray_set_max != 1 && m_pud_subarray_set_max != 2 && m_pud_subarray_set_max != 4 &&
       m_pud_subarray_set_max != 8 && m_pud_subarray_set_max != 16) {
@@ -178,7 +180,8 @@ void ControllerBase::init_base() {
   std::string dram_impl = m_config["dram"]["impl"].as<std::string>();
   m_device.init(DRAMSpec::create(dram_impl, m_config));
   m_device.m_pud_salp_local_edge_penalty = salp_local_edge_penalty;
-  m_device.configure_pud_activation_window(pud_activation_window, pud_activation_weights);
+  m_device.configure_pud_activation_window(pud_activation_window, pud_activation_weights,
+                                           pud_activation_k_exponent);
   if (m_write_completion_delay) {
     // Data-bus completion of the write burst, mirroring read_latency. The
     // write-latency/burst names follow each spec's own WR->PRE write-data end

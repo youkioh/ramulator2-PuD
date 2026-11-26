@@ -44,17 +44,17 @@ ACT_CMDS = ("ACT_PUD", "ACT_PUD_OC", "ACT_PUD_S", "ACT_PUD_S_OC")
 SENSE_CMDS = ("ACT_PUD_S", "ACT_PUD_S_OC")
 
 
-def program():
+def program(path=PROGRAM):
     # "OP ch rank bg bank mat_lo mat_hi k row..." -> (OP, [row...])
-    return [(f[0], f[8:]) for f in (line.split() for line in PROGRAM.read_text().splitlines())]
+    return [(f[0], f[8:]) for f in (line.split() for line in Path(path).read_text().splitlines())]
 
 
 def bank_of(i):
     return i % 4, i // 4  # (BankGroup, Bank)
 
 
-def write_trace(path, banks, k, reps):
-    prog = program()
+def write_trace(path, banks, k, reps, prog=None):
+    prog = program() if prog is None else prog
     with open(path, "w") as s:
         s.write(HEADER + "PHASE 0 pud\n")
         for i in range(banks):
@@ -66,17 +66,21 @@ def write_trace(path, banks, k, reps):
                     s.write(f"{op} {head} {' '.join(rows)}\n")
 
 
-def run_one(out, banks, k, reps, activation_window="exempt", refresh=False):
+def run_one(out, banks, k, reps, activation_window="exempt", refresh=False, prog=None, ideal_salp=False,
+            ctrl_params=None):
+    """``ctrl_params`` (if given) replaces the controller parameters derived from ``activation_window``."""
     out.mkdir(parents=True, exist_ok=True)
     trace = out / "trace.pud"
-    write_trace(trace, banks, k, reps)
-    if activation_window in TOKEN_PRESETS:
+    write_trace(trace, banks, k, reps, prog)
+    if ctrl_params is not None:
+        pass
+    elif activation_window in TOKEN_PRESETS:
         mode, weights = TOKEN_PRESETS[activation_window]
         ctrl_params = dict(pud_activation_window=mode, pud_activation_weights=weights)
     else:
         ctrl_params = {} if activation_window == "exempt" else dict(pud_activation_window=activation_window)
     frontend, memory, tick_ps = simulation_config(
-        trace, argparse.Namespace(ideal_salp=False), refresh=refresh, energy_path=out / "energy.json",
+        trace, argparse.Namespace(ideal_salp=ideal_salp), refresh=refresh, energy_path=out / "energy.json",
         command_trace_path=out / "commands.csv", controller_params=ctrl_params)
     (out / "config.json").write_text(json.dumps(dict(frontend=frontend, memory_system=memory), indent=2))
     sim = ramulator.Simulation(frontend, memory)
@@ -109,10 +113,10 @@ def act_window_stats(rows, cycles, w=26, k=1):
     return out
 
 
-def summarize(banks, k, reps, stats, record, rows, rec, activation_window):
+def summarize(banks, k, reps, stats, record, rows, rec, activation_window, n_prog=None):
     tck_ns = record["tck_ps"] / 1000.0
     cycles = record["cycles"]
-    n_prim = len(program()) * reps * banks
+    n_prim = (len(program()) if n_prog is None else n_prog) * reps * banks
     cmds = len(rows)
     row = dict(banks=banks, k=k, reps=reps, activation_window=activation_window, cycles=cycles,
                time_ns=round(cycles * tck_ns, 1), primitives=n_prim,

@@ -1,0 +1,4 @@
+workload,T_p_ck,cmds_per_primitive,array_token_weight,alpha
+score,68.289,3.6604,1.395,0.5146
+fp8add,66.258,3.3892,1.3265,0.5146
+rowcopy,62.0,3.0,1.2,0.5146

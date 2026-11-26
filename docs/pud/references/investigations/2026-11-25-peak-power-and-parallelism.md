@@ -1985,3 +1985,443 @@ The SiMRA extended version holding the Fig. 5 method was not found.
 
 Semantic Scholar returned HTTP 429 throughout. IEEE-only PuD papers outside
 the named list may be under-sampled.
+
+
+---
+
+# Fifth pass (2026-11-26): PuD compute under-utilisation under tFAW (Banks x `k`)
+
+Question (user): with Bank-level (BLP) and subarray-level (SALP, PAGE-style
+lockstep `k`) parallelism, how much provisioned PuD compute does tFAW leave
+unused? Labels as in the fourth pass ([S] source, [C] code, [D] derived,
+[M] measured, [U] unknown). Scripts, data and figures:
+`experiments/pud_peak_power/utilisation.py`, `figures.py`,
+`data/utilisation-grid.csv` (one row per workload x mode x Banks x `k`),
+`data/utilisation-constants.csv`, `fig/`.
+
+## 21. The headline model (one rule, two cases)
+
+- **Rule.** One PuD primitive (RowCopy, MAJ3, MAJ5, NOT, NOT_COPY)
+  executing on one subarray counts as one ACTIVATE; a rank may start at most
+  four such subarray-primitives in any rolling tFAW window. A `k`-subarray
+  lockstep primitive therefore counts as `k`.
+- **Case A** (tFAW not applied to PuD): the accepted default (`exempt`;
+  PRADA and the field's convention).
+- **Case B** (tFAW applied with the rule): controller
+  `pud_activation_window = primitive_strict`, `pud_activation_k_exponent = 1`
+  (series `strict-wk`). The charge is taken at the Request's first command
+  and must fit in the remaining four-per-window budget.
+- **`k` > 4 is not allowed under B.** tFAW permits at most four ACTIVATEs in
+  any rolling window. A `k`-subarray primitive is `k` activations at the same
+  instant, so any `k` > 4 puts more than four into one window. Feasible SALP
+  degrees are `k` ∈ {1, 2, 4}. The `k` ∈ {8, 16, 32, 64} cells are marked
+  "not allowed under tFAW" and are not simulated (the simulator rejects such
+  a command; test `test_strict_primitive_weight_above_four_never_issues`).
+- **Closed form [D].** `T_p` = mean isolated primitive duration (first
+  command → terminal PRE + `tRP`). Score: 68.3 CK; FP8 ADD: 66.3; RowCopy:
+  62.0. tFAW = 26 CK.
+  - BLP saturates at `N* = 4·T_p/tFAW` concurrently active subarrays: 10.5
+    (Score), 10.2 (ADD), 9.5 (RowCopy).
+  - SALP cannot exceed four simultaneous subarrays: `k ≤ 4`.
+  - Banks x `k` share one budget: `N_eff ≤ min(Banks·k, N*)`. One `k = 4`
+    primitive uses the whole window, so across Banks at most one starts per
+    tFAW (two at `k = 2`, four at `k = 1`). BLP saturation is therefore
+    `N*/k` Banks: 10.5 at `k = 1`, 5.3 at `k = 2`, 2.6 at `k = 4` (Score).
+  - Case A's only cap is the command bus (one command per CK):
+    `N_eff ≤ k·T_p/c`, with `c` = 3.66 commands per primitive (Score), i.e.
+    18.7 Banks at any `k`. It is soft: contention already costs 7% at 16
+    Banks.
+
+## 22. Metrics (definitions usable in a paper)
+
+- **Primitive busy interval:** from the issue of the Request's first
+  activation command (`ACT_PUD_OC` / `ACT_PUD_S_OC`) to the completion of its
+  terminal PRE (PRE issue + `tRP`). A `k`-primitive keeps `k` subarrays busy.
+- **Observation time `T_obs`:** the PuD phase span, from the first primitive
+  start to the last completion. In these synthetic traces work is queued for
+  every Bank throughout.
+  - The requested in-flight conditioning ("at least one primitive in
+    flight") is also computed (`n_eff_time_inflight`).
+  - It is unsuitable whenever every subarray waits for the window at once,
+    because it excludes exactly those stalls. Example (alternative
+    "amortised" accounting, 1 Bank, `k = 64`): in-flight N_eff = 244 > 64
+    provisioned, against a span-based 9.5.
+  - For A and B the two conditionings agree to < 0.1%.
+- **`N_eff` (time-based)** = Σ over subarrays of busy time ÷ `T_obs`.
+- **`N_eff'` (throughput-based)** = throughput ÷ isolated single-subarray
+  throughput of the same program. It equals the **productive** N_eff,
+  Σ (isolated duration of each executed primitive) x `k` ÷ `T_obs`,
+  identically (same programs, same isolated reference).
+- **Utilisation** `U = N_eff / (Banks·k)`; under-utilisation `1 − U`.
+- **Suggested paper wording:** "Utilisation is the average number of
+  concurrently computing subarrays, normalised to the number provisioned
+  (Banks x k), over the PuD phase. A subarray computes from the first
+  activation of a PuD primitive to the completion of its closing precharge.
+  We count only productive time, i.e. each primitive contributes its
+  isolated execution time, so a primitive stalled between its own commands
+  is not credited for the stall."
+- **Which N_eff to use:** the productive one (`N_eff'`).
+  - Time-based minus productive is the time a primitive spends stalled
+    between its own commands.
+  - A and B (charge at the first command, so no mid-primitive stalls): the
+    gap is ≤ 1.2% under B and ≤ 7.9% under A at 16 Banks (bus contention
+    delays phase commands). Score 16x1: 14.93 vs 14.35.
+  - Accountings that charge mid-primitive commands (`token-*`, `sense_k`):
+    the gap is up to 96%. Time-based N_eff then credits primitives frozen in
+    charge-sharing state.
+- **Idle attribution** per subarray-time:
+  - productive / stretched (inside a primitive) / waiting with work queued
+    (between primitives) / no work (outside the Bank's span).
+  - **By differencing:** the bus part of a cell is what A loses in the same
+    cell besides no-work; the tFAW part is B's remaining loss.
+  - **Directly (strict and amortised modes):** the ledger is replayed from
+    the trace, and the fraction of queued waiting during which the window
+    was full is counted. The replay also asserts the window invariant.
+  - The two agree where the bus is idle (Score 4x4: 34.5% vs 34.4%; 8x4:
+    67.1% vs 67.0%).
+  - At 16 Banks the direct share is larger (16x1: 32.6% vs 29.0%; 16x4:
+    83.3% vs 77.0%). Under B the bus is no longer contended, so part of A's
+    bus loss does not occur; differencing is the tFAW-minimal attribution.
+  - No unlimited-bus variant was built: a channel command-bus change would
+    be a shared scheduler change.
+
+## 23. Results [M]
+
+Setup:
+- Synthetic PuD-only traces: every active Bank runs the program in one
+  CHAIN (one Request in flight per Bank).
+- NoRefresh; DDR4-2400R 8Gb x8, one rank; 1,024-row subarrays, 64 per Bank.
+- `pud_subarray_set_ideal` for every cell, which is needed for `k > 16`. For
+  `k ≤ 16` it is byte-identical to `pud_subarray_set_max = 16` (checked at
+  4x4, 16x16 and 2x8).
+- Workloads:
+  - `score`: the e2e Score row-set, FP8 E4M3, MUL-type mix, 318 primitives
+    x 4;
+  - `fp8add`: the generator's `fp8-e4m3-add`, default physical layout, 1,331
+    primitives;
+  - `rowcopy`: 1,272 single-destination RowCopies, the shortest primitive.
+- All 1,890 cells are present in the CSV (3 workloads x 18 modes x 35):
+  - 1,680 are simulated;
+  - 210 are strict-mode cells with weight > 4, marked infeasible and not
+    simulated.
+- Peaks are per DIMM, from the plugin's spreading model (E §6). `linear` =
+  `E·k` (reference); `primary` = `E·(0.496+0.504k)`.
+
+### 23.1 Under-utilisation, Banks x `k` (Score; time-based, throughput-based in parentheses where they differ by ≥ 1 point)
+
+Case A (tFAW not applied):
+
+| k \ Banks | 1 | 2 | 4 | 8 | 16 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0% | 0% | 0% | 0% | 7% (10%) |
+| 2 | 0% | 0% | 0% | 0% | 7% (10%) |
+| 4 | 0% | 0% | 0% | 0% | 7% (10%) |
+| 8 | 0% | 0% | 0% | 0% | 7% (10%) |
+| 16 | 0% | 0% | 0% | 0% | 7% (10%) |
+| 32 | 0% | 0% | 0% | 0% | 7% (10%) |
+| 64 | 0% | 0% | 0% | 0% | 7% (10%) |
+
+Case B (tFAW applied, strict; tFAW-attributable part by differencing in
+brackets):
+
+| k \ Banks | 1 | 2 | 4 | 8 | 16 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0% | 0% | 0% | 0% | 36% [29%] |
+| 2 | 0% | 0% | 0% | 35% [35%] | 67% [60%] |
+| 4 | 0% | 0% | 35% [34%] | 67% [67%] | 84% [77%] |
+| 8–64 | not allowed | not allowed | not allowed | not allowed | not allowed |
+
+Other workloads under B (same layout, `k` ∈ {1, 2, 4}):
+- FP8 ADD:
+  - `k = 1`: 0/0/0/0/37%;
+  - `k = 2`: 0/0/0/36/68%;
+  - `k = 4`: 0/0/36/68/84%.
+  - Under A: 6% (9%) at 16 Banks, else 0.
+- RowCopy:
+  - `k = 1`: 0/0/0/0/40%;
+  - `k = 2`: 0/0/0/40/70%;
+  - `k = 4`: 0/0/40/70/85%.
+  - Under A: 7% (14%) at 16 Banks.
+
+N_eff under B (Score):
+- `k = 1`: 1.00, 2.00, 4.00, 7.97, 10.31 at 1, 2, 4, 8, 16 Banks;
+- `k = 2`: 2, 4, 8, 10.4, 10.5;
+- `k = 4`: 4, 8, 10.5, 10.5, 10.5.
+- Under A, N_eff equals Banks x `k` up to 8 Banks and 0.93 x Banks x `k` at
+  16 Banks (up to 955 at 16x64).
+
+Figures (SVG + PNG):
+- `fig/heatmap-underutil-{score,fp8add,rowcopy}`: A vs B, plus A's bus part
+  and B's tFAW part;
+- `fig/heatmap-util-*`;
+- `fig/heatmap-neff-*`.
+
+### 23.2 BLP (`k = 1`) and SALP (1 Bank), A vs B (Score)
+
+| Banks | case | N_eff | N_eff' | U | throughput (sub-prim/µs) | bus util | avg W (linear) | tFAW peak total / dyn W (linear) | tFAW peak total W (primary) | tRC peak W | 1 µs peak W |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |
+| 1 | A = B | 1.00 | 1.00 | 100% | 17.6 | 0.054 | 0.61 | 0.73 / 0.19 | 0.73 | 0.67 | 0.62 |
+| 2 | A = B | 2.00 | 2.00 | 100% | 35.2 | 0.107 | 0.73 | 0.91 / 0.37 | 0.91 | 0.83 | 0.75 |
+| 4 | A = B | 4.00 | 4.00 | 100% | 70.3 | 0.214 | 0.96 | 1.27 / 0.73 | 1.27 | 1.17 | 0.99 |
+| 8 | A | 7.99 | 7.96 | 100% | 140.0 | 0.427 | 1.44 | 1.83 / 1.29 | 1.83 | 1.73 | 1.49 |
+| 8 | B | 7.97 | 7.94 | 100% | 139.6 | 0.426 | 1.44 | 1.82 / 1.28 | 1.82 | 1.71 | 1.49 |
+| 16 | A | 14.93 | 14.35 | 93% | 252.4 | 0.769 | 2.17 | 2.68 / 2.14 | 2.68 | 2.55 | 2.29 |
+| 16 | B | 10.31 | 10.19 | 64% | 179.1 | 0.546 | 1.69 | 2.59 / 2.05 | 2.59 | 2.53 | 1.91 |
+
+| `k` | case | N_eff | U | throughput | avg W linear | tFAW peak total W linear / primary | tRC W | 1 µs W |
+| ---: | --- | ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| 1 | A = B | 1 | 100% | 17.6 | 0.61 | 0.73 / 0.73 | 0.67 | 0.62 |
+| 2 | A = B | 2 | 100% | 35.2 | 0.73 | 0.92 / 0.82 | 0.83 | 0.75 |
+| 4 | A = B | 4 | 100% | 70.3 | 0.96 | 1.29 / 1.02 | 1.17 | 1.00 |
+| 8 | A | 8 | 100% | 140.6 | 1.43 | 2.05 / 1.41 | 1.86 | 1.49 |
+| 16 | A | 16 | 100% | 281.3 | 2.36 | 3.57 / 2.19 | 3.23 | 2.49 |
+| 32 | A | 32 | 100% | 562.5 | 4.23 | 6.60 / 3.76 | 5.97 | 4.47 |
+| 64 | A | 64 | 100% | 1125.1 | 7.97 | 12.66 / 6.89 | 11.45 | 8.45 |
+| 8–64 | B | not allowed | | | | | | |
+
+- FP8 ADD and RowCopy give the same pattern.
+  - BLP, B, 16 Banks: N_eff 10.13 (63%) and 9.54 (60%).
+  - BLP, A, 16 Banks: 15.03 / 14.96.
+  - SALP: A = B up to `k = 4`.
+- **Peak power.** B at 16 Banks barely lowers the tFAW-window peak: 2.68 →
+  2.59 W. The four primitives the window admits start together, so B limits
+  the rate, not the burst. Average power falls with throughput (2.17 →
+  1.69 W).
+- **Saturation.**
+  - BLP, A: N_eff stops tracking Banks between 8 and 16 Banks (bus, 0.77
+    utilised).
+  - BLP, B: saturates at `N*` = 10.5. The measured 10.3 at 16 Banks has a
+    1.9% error against the closed form.
+  - SALP, B: hard stop at `k = 4`.
+- Figures:
+  - `fig/neff-vs-degree-score` (y = x line);
+  - `fig/util-vs-degree-score`;
+  - `fig/waterfall-score` (provisioned → after bus → after tFAW: 16x1:
+    16 → 14.9 → 10.3; 16x4: 64 → 59.7 → 10.5; 4x4: 16 → 16 → 10.5);
+  - `fig/peak-vs-degree-score`.
+
+### 23.3 Closed form vs simulation
+
+`N_eff' ≈ min(Banks·k, k·T_p/c, window cap)`, with window cap
+`k·T_p·⌊4/w⌋/tFAW` (strict) or `4·T_p·k/(tFAW·w)` (amortised), weight
+`w = k^α`.
+
+Error |pred/N_eff' − 1| over all simulated cells:
+
+| Accounting | mean | max | Note |
+| --- | --- | --- | --- |
+| B and every strict, amortised or split variant | ≤ 0.6% | 3.1% | |
+| A | 2.6% | 16% | The bus cap is soft: contention loses 7–14% at 16 Banks before the bus saturates (utilisation 0.77) |
+| `token-array` | 14% | 67% | The units ledger quantises fractional weights per window (1.2·k at `k = 2` fits once per window, not 1.67 times); the closed form ignores this |
+
+## 24. Is `k` > 4 possible at all under tFAW?
+
+**Ledger semantics in the code [C]** (`src/ramulator/dram/device.cpp`,
+`activation_window_ready` / `record_activation`, lines 350–400 at this
+commit).
+- The pre-existing count/token modes (`sense_k`, `all_k`, `token`) are an
+  *amortising* ledger:
+  - A command of `u` units may issue when `live + min(u, 4) ≤ 4` (L378).
+  - So a command with `u > 4` issues as soon as the window is **empty**.
+  - It then records `⌈u/4⌉` chunks of four units expiring at
+    `t + nFAW·(i+1)` (L394–395). This blocks the rank's window for
+    `⌈u/4⌉·nFAW`.
+  - `sense_k` at `k = 16` therefore issued one 16-subarray burst per
+    4·tFAW. That is the ≈ 182–185 sub-prim/µs of §2.4 and §12.
+- The new modes are:
+  - `primitive_strict[_rrd]`: the whole weight must fit (`live + w ≤ 4`);
+    `w > 4` throws "never fits".
+  - `primitive[_rrd]`: amortised; each charge holds one of four slots for
+    `⌈w·nFAW⌉`.
+  - The amortised and pre-existing ledgers have the same sustained rate. In
+    a steady stream they give the same throughput (`amort-wk` 184.7 vs
+    `sense_k` 181.7–184.8).
+  - Both admit an instantaneous burst of `k` subarrays.
+
+**Two readings.**
+- **Strict** ("`k` simultaneous ACTs"):
+  - `k ≤ 4` is feasible.
+  - With the page-size weight `k^α`, `k^α ≤ 4` gives `k ≤ 14.7`, i.e.
+    `k ≤ 8`.
+  - With weight 1, `k` is unlimited.
+  - Under tRRD, `k` simultaneous ordinary ACTs violate tRRD for any
+    `k ≥ 2`. Our `-rrd` variants space only charges of different Banks; a
+    lockstep command is not spaced. So even `k = 2..4` is beyond the
+    datasheet's stated envelope.
+- **Amortised** ("one big-page ACT"): any `k` issues. The window is
+  stretched by `w`, which limits the sustained rate (1 Bank: N_eff =
+  min(`k`, 10.5) under weight `k`) but permits a burst of `k` subarrays.
+
+**Physical argument.**
+- **Design point [D, from datasheet timings; no waveform source, U].**
+  - Four full-page ACTs at least `tRRD_S` = 3.3 ns apart, within `tFAW` =
+    21 ns.
+  - Restore lasts about `tRAS` (32 ns), so up to four pages can be in their
+    sensing/restore phase at once.
+  - Sense-onset current spikes are separated by ≥ 3.3 ns. The DDR4 tRRD_S /
+    tRRD_L rationale itself is not published (§9.4).
+  - A lockstep `k`-command puts `k` onsets at the same instant. Rambus:
+    "With multiple banks simultaneously doing a row sense, the current spike
+    effect can be additive" (§16.2).
+  - So the supply is designed for about four pages *spread* over 21 ns, not
+    `k` pages coincident.
+- **PAGE [S, §4.1 p.4; §5.1].**
+  - "Mat-level parallelism could increase the current load on DRAM core
+    power supply. To relieve the overhead and achieve an adjustable
+    trade-off between performance and power, activating 1/2/4/8/16 mats can
+    be configured".
+  - It neither claims nor describes a re-provisioned supply, and lists no
+    tRRD/tFAW (Table 1).
+  - Its power model is undisclosed ("For confidentiality reasons, the
+    details of power model and mat size are not disclosed").
+  - It needs a new hierarchical WL decoder anyway, so it is not an
+    unmodified chip.
+- **Newton §III-D [S, re-verified in the fourth pass].**
+  - "To reduce tFAW, the internal LDO … and the DC-DC pump driver strength
+    must be increased", at "higher die area".
+- **Burn-in patents** (Mitsubishi US5917766A, US6414890B2, KR19990014168A)
+  [S, fourth pass].
+  - Driving many wordlines at once exceeds the boost supply. Designers use an
+    external supply in test mode or accept µs settling.
+- **Chatterjee HPCA'17** [S, re-verified this pass, p.5 of the UT Austin
+  copy].
+  - "each activate places a lower burden (approximately 1/8th the baseline)
+    on the charge pumps … in the same tFAW period, the subchannels
+    architecture can perform 32 activate operations while the baseline can
+    only perform 4", while "activates are still subject to tRRD" (p.6).
+  - It also says, of SALP: "since SALP keeps the row size and thus the
+    activate current unchanged, only four activates can be performed in a
+    tFAW period" (p.10).
+  - Its 1/8 is an authors' estimate ("approximately"), not a measurement.
+  - It supports scaling the budget per amount of array activated, which is
+    the linear `k` rule, and the strict reading for full-row SALP.
+
+**Conclusion.**
+- On an unmodified power-delivery design (JEDEC semantics, full-page
+  subarrays), `k > 4` lockstep activation is not permitted.
+- Even `k = 2..4` relies on coincident onsets that tRRD exists to prevent.
+- `k > 4` becomes possible only if:
+  - (a) each subarray's activation draws a fraction of a page, e.g. mat or
+    partial-row activation à la Chatterjee, so that `k` x fraction ≤ about
+    four pages per window; or
+  - (b) the supply is re-provisioned (Newton: stronger LDO and pump, more
+    area); or
+  - (c) a vendor validates the headroom. Refresh shows that about 2x the
+    tFAW row rate is carried when the vendor staggers it (§16.1).
+- Otherwise the cost is the B column:
+  - `k` buys nothing beyond 4;
+  - at `k = 4` one primitive fills the window;
+  - a controller that splits `k > 4` work into groups of four (§25) leaves
+    `1 − 4/k` of the provisioned subarrays idle at one Bank.
+
+## 25. Sensitivity / alternative accountings (not the headline)
+
+Score, `N_eff'` (throughput-based under-utilisation):
+
+| Accounting | 16x1 | 8x2 | 1x4 | 16x4 | 1x16 | 1x64 | 16x64 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| A: exempt | 14.4 (10%) | 15.9 (0%) | 4.0 (0%) | 57.4 (10%) | 16.0 (0%) | 64.0 (0%) | 919 (10%) |
+| **B: strict, weight `k`** | 10.2 (36%) | 10.4 (35%) | 4.0 (0%) | 10.5 (84%) | n/a | n/a | n/a |
+| B + tRRD between Banks | 10.2 (36%) | 10.5 (35%) | 4.0 (0%) | 10.5 (84%) | n/a | n/a | n/a |
+| B-split: `k > 4` as serial groups of 4 | as B | as B | as B | as B | 4.0 (75%) | 4.0 (94%) | 10.5 (99%) |
+| amortised big-page ACT, weight `k` | 10.2 (36%) | 10.3 (35%) | 4.0 (0%) | 10.5 (84%) | 10.5 (34%) | 10.5 (84%) | 10.5 (99%) |
+| weight 1 per primitive (MIMDRAM gem5-like) | 10.2 (36%) | 15.9 (1%) | 4.0 (0%) | 40.8 (36%) | 16.0 (0%) | 64.0 (0%) | 652 (36%) |
+| amortised weight `k^0.515` (page size) | 10.2 (36%) | 13.9 (13%) | 4.0 (0%) | 20.2 (68%) | 16.0 (0%) | 64.0 (0%) | 79.1 (92%) |
+| strict weight `k^0.515` | 10.2 (36%) | 10.4 (35%) | 4.0 (0%) | 10.5 (84%) | n/a (`k ≤ 8`) | n/a | n/a |
+| sensing-event token (array rail, units ledger) | 7.1 (56%) | 5.7 (64%) | 3.6 (10%) | 5.7 (91%) | 7.1 (55%) | 7.1 (89%) | 7.1 (99%) |
+| per-wordline token (VPP rail) | 4.1 (75%) | 4.1 (75%) | 3.1 (22%) | 4.1 (94%) | 4.1 (75%) | 4.1 (94%) | 4.1 (100%) |
+| 1 unit at the sensing command (+tRRD) | 10.4 (35%) | 15.8 (1%) | 4.0 (0%) | 41.7 (35%) | 16.0 (0%) | 64.0 (0%) | 667 (35%) |
+
+Full matrices are in the CSV (also `-rrd` and `sense_k` series). The figure
+is `fig/heatmap-underutil-sensitivity-score`.
+
+- **tRRD:**
+  - Spacing charges of different Banks by `tRRD_S`/`tRRD_L` changes nothing
+    material (≤ 1.5%).
+  - The sustained rate of 4 per 26 CK is below 1 per `tRRD_S` (4 CK).
+- **B-split** is realised in the trace: each `k`-primitive becomes `k/4`
+  Requests of `k = 4` on aligned subarray sets `s0 = 4g`, in the same Bank
+  CHAIN, each charged 4 strictly.
+  - This simulator executes one PuD Request per Bank at a time. Verified: two
+    CHAINs on disjoint subarray sets of one Bank serialise.
+  - So a Bank's groups are serial. SALP at one Bank gives N_eff = 4 for every
+    `k ≥ 4`: the four-subarray group size binds, not the window rate.
+  - Overlapping groups within a Bank would need a model change and is not
+    simulated.
+- **Amortised vs B-split.**
+  - Same sustained window rate (both reach 10.5 at 16 Banks).
+  - Amortised allows a `k`-subarray burst, so one Bank reaches 10.5.
+  - B-split never has more than four subarrays of a Bank active, so one Bank
+    reaches 4.
+- **Page-size relation.**
+  - Page size is the number of bits sensed per ACTIVATE per chip: x4/x8/x16 →
+    ½K/1K/2K. The datasheet lengthens tFAW for larger pages, because more
+    bitlines are amplified per activation.
+  - Micron 8Gb DDR4 [S, Table 161/162, PDF pp.357, 369], effective
+    `max(nCK·tCK, ns)`:
+    - DDR4-2133 to -3200: tFAW(1K) 21 ns, tFAW(2K) 30 ns, giving
+      f = 1.43 and α = log2 f = 0.515.
+    - DDR4-1866: 23 / 30 ns, α = 0.38 (2K at its 28-CK floor).
+    - DDR4-1600: 25 / 35 ns, both at the CK floor, α = 0.49.
+    - The ½K value equals the 16-CK floor in every bin (20, 17.1, 15,
+      13.3, 12, 10.9, 10 ns), so it carries no power information and is
+      excluded.
+    - tRRD_S 1K/2K at 2400: 3.3 / 5.3 ns (ratio 1.6); tRRD_L 4.9 / 6.4 ns
+      (ratio 1.31).
+  - DDR5 1K/2K (§13.5, SK hynix, ratio ≈ 1.25, α ≈ 0.32) was not
+    re-verified this pass; public Micron/JEDEC copies were not obtainable.
+  - It is not used in the headline. Applying a page-size relation measured
+    for one 2x step to `k` lockstep subarrays is a second assumption, and
+    beyond 2x it is an extrapolation.
+  - Counter-evidence for sublinear scaling, i.e. for linear:
+    - Chatterjee: 32 ACT per tFAW at 1/8 row, re-verified;
+    - FGDRAM: per-byte rate;
+    - Sectored DRAM: 32 sectors per window;
+    - PAGE: "almost linearly".
+- **Weight 1** (the user's MIMDRAM-like per-primitive accounting) caps only
+  BLP (36% at 16 Banks) and never SALP.
+
+**What holds for every accounting that applies a window:**
+- BLP at `k = 1` saturates at about 10 concurrent subarrays (36–40% unused
+  at 16 Banks; the token models are worse).
+- Every multi-Bank configuration with Banks x `k` ≥ 16 and weight ≥ `k`
+  is window-bound.
+
+**What depends on the choice:**
+- whether SALP is limited at all (weight 1, sense: no);
+- whether `k > 4` is allowed (strict: no);
+- how much `k` adds beyond the BLP cap (k^α: some; `k`: none).
+
+## 26. Limits and implementation notes
+
+- **Limits:**
+  - Synthetic PuD-only workloads with identical programs per Bank.
+  - NoRefresh.
+  - 1,024-row subarray profile; 512-row geometry out of scope.
+  - Lockstep `k`-commands assumed legal: PAGE's design, and lockstep onsets
+    are not spaced.
+  - No measured current. Peaks are from the IDD-based spreading model, not a
+    waveform.
+  - Bank-serial PuD execution: groups within one Bank cannot overlap.
+- **Implementation [C]:**
+  - New controller modes `primitive`, `primitive_rrd`, `primitive_strict`
+    and `primitive_strict_rrd`.
+  - New parameter `pud_activation_k_exponent` (double, default 1,
+    range 0–4). Python wrappers match `codegen`.
+  - Charge = `k^α` at occurrence 0 of a PuD compute Request. Movement is
+    uncharged.
+  - Why the first command: every compute Request has exactly one (its only
+    `ACT_PUD_OC`/`ACT_PUD_S_OC`). Gating the start never stalls a primitive
+    mid-sequence with raised wordlines. MIMDRAM's gem5 also records its
+    tXAW slot at AAP issue.
+  - The existing `sense` mode charges at the sensing command. Every
+    primitive has exactly one, so it is also one unit per primitive, but it
+    stalls MAJ primitives mid-sequence; it is kept as a sensitivity series.
+  - The default `exempt` is unchanged. Byte-identical checks:
+    - synthetic 16x1, 1x16, 4x4 (AllBank refresh), 2x8;
+    - re-simulated e2e traces at `k` = 1, 4, 16 (commands, energy,
+      stats).
+  - Tests: `tests/unit_tests/test_pud_activation_window.py`, 25 new cases (42 total):
+    one charge per Request; ≤ 4 per window with conventional ACTs; tRRD
+    only in `-rrd`; weight 1 ignores `k`; slot holding `⌈w·nFAW⌉`; strict
+    fit and infeasibility; strict = amortised at weight 1; invalid exponent.

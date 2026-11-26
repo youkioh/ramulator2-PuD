@@ -113,7 +113,10 @@ energy and end-to-end snapshots are:
   per rail, HBM, per-rail ACT-equivalent token budget; fourth pass
   (2026-11-26): exhaustive PuD-literature and artifact survey of activation
   power treatment, taxonomy, per-wordline model tested, revised reference;
-  data and scripts in `experiments/pud_peak_power/`)
+  fifth pass: PuD compute under-utilisation over Banks x `k` with tFAW off
+  vs on (one subarray-primitive = one ACT, `k` > 4 not allowed), metric
+  definitions and cross-check, alternative accountings;
+  data, scripts and figures in `experiments/pud_peak_power/`)
 
 ## Plans (`plans/`)
 
