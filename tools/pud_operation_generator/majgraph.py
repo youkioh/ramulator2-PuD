@@ -1,0 +1,351 @@
+"""Baseline circuit -> MAJ3/NOT graph -> MAJ5 substitution -> primitive sequence.
+
+Exploratory; existing profiles are unchanged. Stages:
+
+1. A gate-level circuit (AND/OR/NOT/XOR) is entered through ``Graph``. AND and
+   OR are substituted by ``MAJ3(x, y, 0)`` / ``MAJ3(x, y, 1)`` (SIMDRAM Step 1,
+   part 1); inverters are edge attributes. On construction only the majority
+   axiom ``M(x, x, z) = x``, ``M(x, !x, z) = z`` and inverter propagation
+   ``!M(x, y, z) = M(!x, !y, !z)`` (as a canonical form) are applied.
+2. ``rewrite`` replaces small cones by cut matching (cuts of at most three
+   leaves, compared by truth table):
+   - a cone computing a (possibly inverted) leaf, constant, AND or MAJ3 of
+     its leaves becomes that single node (node reduction);
+   - XOR3(a, b, c) becomes ``MAJ5(a, b, c, !m, !m)`` with ``m = MAJ3(a, b, c)``
+     (the minimal majority full adder; Amaru et al., "A Sound and Complete
+     Axiomatization of Majority-n Logic"), only where the circuit also
+     computes that MAJ3, i.e. at a full adder;
+   - any other XOR2(a, b) becomes the same form with ``c = 0``.
+3. ``emit`` walks the graph in topological order and writes primitives with no
+   optimization: every operand of a node is copied to fresh rows first
+   (inverted operands by RowCopy then NOT / NOT_COPY). With ``full_adder``
+   the MAJ3/MAJ5 pair of a full adder is emitted as PRADA's sequence
+   (multi-destination copies, TRA, NOT_COPY, 5RA) instead of two
+   independent nodes.
+
+Temporary rows are then assigned by the existing interval allocator
+(``lower_to_physical``).
+"""
+
+from itertools import product
+
+from .core import Builder
+
+CONST0, CONST1 = 0, 1
+
+
+class Graph:
+    """MAJ3/MAJ5 graph with inverted edges. A literal is ``2 * node + inverted``."""
+
+    def __init__(self):
+        self.nodes = [("const",)]
+        self._hash = {}
+        self.inputs = []
+
+    def input(self, name):
+        self.nodes.append(("in", name))
+        self.inputs.append(name)
+        return 2 * (len(self.nodes) - 1)
+
+    def maj(self, *lits):
+        lits = tuple(sorted(lits))
+        if len(lits) == 3:
+            a, b, c = lits
+            if a == b or b == c:
+                return b
+            if a ^ 1 == b:
+                return c
+            if b ^ 1 == c:
+                return a
+            if next(lit for lit in lits if lit > CONST1) & 1:   # !M(x,y,z) = M(!x,!y,!z)
+                return self.maj(*(lit ^ 1 for lit in lits)) ^ 1
+        key = ("maj", lits)
+        if key not in self._hash:
+            self.nodes.append(key)
+            self._hash[key] = 2 * (len(self.nodes) - 1)
+        return self._hash[key]
+
+    @staticmethod
+    def NOT(a):
+        return a ^ 1
+
+    def AND(self, a, b):
+        return self.maj(a, b, CONST0)
+
+    def OR(self, a, b):
+        return self.maj(a, b, CONST1)
+
+    def XOR(self, a, b):
+        return self.AND(self.OR(a, b), self.NOT(self.AND(a, b)))
+
+    def MUX(self, select, yes, no):
+        return self.OR(self.AND(select, yes), self.AND(self.NOT(select), no))
+
+    def full_adder(self, a, b, c):
+        """Textbook gate-level full adder: returns (sum, carry)."""
+        half = self.XOR(a, b)
+        return self.XOR(half, c), self.OR(self.AND(a, b), self.AND(c, half))
+
+    def count(self, outputs):
+        live = self.reachable(outputs)
+        return {k: sum(1 for i in live if self.nodes[i][0] == "maj" and len(self.nodes[i][1]) == k)
+                for k in (3, 5)}
+
+    def reachable(self, outputs):
+        seen, stack = set(), [lit >> 1 for lit in outputs]
+        while stack:
+            node = stack.pop()
+            if node in seen:
+                continue
+            seen.add(node)
+            if self.nodes[node][0] == "maj":
+                stack.extend(lit >> 1 for lit in self.nodes[node][1])
+        return seen
+
+
+def _cuts(graph, limit=64):
+    """Per node: {sorted leaf tuple: truth table over those leaves}, at most three leaves."""
+    cuts = [{(): 0}]
+    for node, record in enumerate(graph.nodes[1:], start=1):
+        own = {(node,): 0b10}
+        if record[0] == "maj" and len(record[1]) == 3:
+            fanins = record[1]
+            options = [list(cuts[lit >> 1].items()) for lit in fanins]
+            for combo in product(*options):
+                leaves = tuple(sorted(set().union(*(c[0] for c in combo))))
+                if len(leaves) > 3 or leaves in own:
+                    continue
+                table = 0
+                for assignment in range(1 << len(leaves)):
+                    ones = 0
+                    for (sub, sub_table), lit in zip(combo, fanins):
+                        index = sum(((assignment >> leaves.index(leaf)) & 1) << j
+                                    for j, leaf in enumerate(sub))
+                        ones += ((sub_table >> index) & 1) ^ (lit & 1)
+                    table |= (ones >= 2) << assignment
+                own[leaves] = table
+                if len(own) > limit:
+                    break
+        cuts.append(own)
+    return cuts
+
+
+def _table(function, variables):
+    return sum(function(*(((i >> j) & 1) for j in range(variables))) << i
+               for i in range(1 << variables))
+
+
+_MAJ3 = {}
+for _pa, _pb, _pc, _po in product((0, 1), repeat=4):
+    _MAJ3.setdefault(_table(lambda a, b, c: ((a ^ _pa) + (b ^ _pb) + (c ^ _pc) >= 2) ^ _po, 3),
+                     (_pa, _pb, _pc, _po))
+_AND2 = {}
+for _pa, _pb, _po in product((0, 1), repeat=3):
+    _AND2.setdefault(_table(lambda a, b: ((a ^ _pa) & (b ^ _pb)) ^ _po, 2), (_pa, _pb, _po))
+_XOR3 = {0x96: 0, 0x69: 1}
+_XOR2 = {0b0110: 0, 0b1001: 1}
+
+
+def rewrite(graph, outputs):
+    """Stage 2: node reduction and MAJ5 substitution. Returns (new graph, new outputs)."""
+    cuts = _cuts(graph)
+    new = Graph()
+    mapped = {0: CONST0}
+
+    carry_polarity = {}     # leaf set -> input polarities of the MAJ3 found over it
+    for node, record in enumerate(graph.nodes[1:], start=1):
+        for leaves, table in cuts[node].items():
+            if len(leaves) == 3 and table in _MAJ3:
+                carry_polarity.setdefault(leaves, _MAJ3[table][:3])
+
+    def xor_as_maj5(lits, polarity=(0, 0, 0)):
+        """XOR of ``lits`` as MAJ5(x, y, z, !m, !m), m = MAJ3(x, y, z) kept a positive literal."""
+        lits = [lit ^ p for lit, p in zip(lits, polarity)]
+        flips = sum(polarity)
+        carry = new.maj(*lits)
+        if carry & 1:
+            lits, carry, flips = [lit ^ 1 for lit in lits], carry ^ 1, flips + 3
+        return new.maj(*lits, carry ^ 1, carry ^ 1) ^ (flips & 1)
+
+    for node, record in enumerate(graph.nodes[1:], start=1):
+        if record[0] == "in":
+            mapped[node] = new.input(record[1])
+            continue
+        candidates = [(leaves, table) for leaves, table in cuts[node].items() if leaves != (node,)]
+        choice = None
+        for leaves, table in candidates:
+            lits = [mapped[leaf] for leaf in leaves]
+            if len(leaves) == 0:
+                choice = CONST0 ^ table
+            elif len(leaves) == 1 and table in (0b10, 0b01):
+                choice = lits[0] ^ (table == 0b01)
+            if choice is not None:
+                break
+        if choice is None:
+            for matcher in ("maj3", "xor3", "xor2", "and2"):
+                for leaves, table in candidates:
+                    lits = [mapped[leaf] for leaf in leaves]
+                    if matcher == "maj3" and len(leaves) == 3 and table in _MAJ3:
+                        pa, pb, pc, po = _MAJ3[table]
+                        choice = new.maj(lits[0] ^ pa, lits[1] ^ pb, lits[2] ^ pc) ^ po
+                    elif (matcher == "xor3" and len(leaves) == 3 and table in _XOR3
+                          and leaves in carry_polarity):
+                        choice = xor_as_maj5(lits, carry_polarity[leaves]) ^ _XOR3[table]
+                    elif matcher == "and2" and len(leaves) == 2 and table in _AND2:
+                        pa, pb, po = _AND2[table]
+                        choice = new.maj(lits[0] ^ pa, lits[1] ^ pb, CONST0) ^ po
+                    elif matcher == "xor2" and len(leaves) == 2 and table in _XOR2:
+                        choice = xor_as_maj5([lits[0], lits[1], CONST0]) ^ _XOR2[table]
+                    if choice is not None:
+                        break
+                if choice is not None:
+                    break
+        if choice is None:
+            choice = new.maj(*(mapped[lit >> 1] ^ (lit & 1) for lit in record[1]))
+        mapped[node] = choice
+    return new, [mapped[lit >> 1] ^ (lit & 1) for lit in outputs]
+
+
+def emit(graph, outputs, *, full_adder=True, constants=("zero", "one")):
+    """Stage 3: unoptimized primitive sequence in topological order."""
+    builder = Builder(list(graph.inputs))
+    builder.constants = {builder.zero: 0, **({builder.one: 1} if "one" in constants else {})}
+    live = graph.reachable(outputs)
+    row = {0: builder.zero}
+    for node, record in enumerate(graph.nodes):
+        if record[0] == "in":
+            row[node] = record[1]
+
+    def destroyable(lits):
+        """Fresh rows holding each literal's value, in order (duplicates share one copy)."""
+        rows = [None] * len(lits)
+        groups = {}
+        for position, lit in enumerate(lits):
+            groups.setdefault(lit, []).append(position)
+        for lit, positions in groups.items():
+            if lit == CONST1:
+                fresh = builder.copy_many(builder.one, len(positions))
+            elif lit & 1:
+                first = builder.copy(row[lit >> 1])
+                if len(positions) > 1:
+                    fresh = [first] + builder.not_copy_many(first, len(positions) - 1)
+                else:
+                    builder.emit("NOT", first)
+                    fresh = [first]
+            else:
+                fresh = builder.copy_many(row[lit >> 1], len(positions))
+            for position, name in zip(positions, fresh):
+                rows[position] = name
+        return rows
+
+    pairs = {}
+    if full_adder:
+        for node in sorted(live):
+            record = graph.nodes[node]
+            if record[0] == "maj" and len(record[1]) == 5:
+                negated = [lit for lit in record[1] if record[1].count(lit) == 2]
+                rest = tuple(sorted(lit for lit in record[1] if record[1].count(lit) == 1))
+                if negated and negated[0] & 1 and len(rest) == 3:
+                    carry = negated[0] >> 1
+                    if graph.nodes[carry] == ("maj", rest) and carry not in pairs:
+                        pairs[carry] = node
+    done = set()
+    for node in sorted(live):
+        record = graph.nodes[node]
+        if record[0] != "maj" or node in done:
+            continue
+        builder.stage = f"node {node}"
+        if node in pairs:                      # PRADA full-adder sequence
+            a, b, c = record[1]
+            ac, asum, bc, bsum, cc, csum = destroyable([a, a, b, b, c, c])
+            builder.emit("TRA", ac, bc, cc)
+            (nc,) = builder.not_copy_many(bc, 1)
+            builder.emit("5RA", asum, bsum, csum, bc, nc)
+            row[node], row[pairs[node]] = ac, asum
+            done.add(pairs[node])
+            continue
+        rows = destroyable(list(record[1]))
+        builder.emit("TRA" if len(rows) == 3 else "5RA", *rows)
+        row[node] = rows[0]
+    builder.stage = "output"
+    finals, used = [], set()
+    for lit in outputs:
+        name = row[lit >> 1] if lit != CONST1 else builder.one
+        protected = name in graph.inputs or name in (builder.zero, builder.one)
+        if lit & 1 and lit != CONST1:
+            name = builder.copy(name)
+            builder.emit("NOT", name)
+        elif protected or name in used:
+            name = builder.copy(name)
+        used.add(name)
+        finals.append(name)
+    builder.width = len(finals)
+    builder.export("R", finals)
+    return builder
+
+
+def compile_circuit(describe, *, full_adder=True, rewrite_graph=True):
+    """``describe(graph) -> output literals``; returns (builder, node counts)."""
+    graph = Graph()
+    outputs = describe(graph)
+    before = graph.count(outputs)
+    if rewrite_graph:
+        graph, outputs = rewrite(graph, outputs)
+    needs_one = any(CONST1 in graph.nodes[n][1] for n in graph.reachable(outputs)
+                    if graph.nodes[n][0] == "maj") or CONST1 in outputs
+    builder = emit(graph, outputs, full_adder=full_adder,
+                   constants=("zero", "one") if needs_one else ("zero",))
+    return builder, {"before": before, "after": graph.count(outputs)}
+
+
+# ---- gate-level circuits -------------------------------------------------------
+
+def ripple_add(graph, left, right, carry=CONST0):
+    sums = []
+    for a, b in zip(left, right):
+        total, carry = graph.full_adder(a, b, carry)
+        sums.append(total)
+    return sums, carry
+
+
+def int_add(width, out_width, *, signed=True):
+    """Ripple-carry ``A + B`` (sign-extended to ``out_width`` when signed)."""
+    def describe(graph):
+        a = [graph.input(f"A{i}") for i in range(width)]
+        b = [graph.input(f"B{i}") for i in range(width)]
+        extend = (lambda bits: bits + [bits[-1] if signed else CONST0] * (out_width - width))
+        return ripple_add(graph, extend(a), extend(b))[0][:out_width]
+    return describe
+
+
+def int_multiply(width, out_width, *, signed=True):
+    """Column-compression multiplier (same column order as ``integer._build_multiply``)."""
+    def describe(graph):
+        a = [graph.input(f"A{i}") for i in range(width)]
+        b = [graph.input(f"B{i}") for i in range(width)]
+        columns = [[] for _ in range(2 * width + 1)]
+        result = []
+        for bit in range(2 * width):
+            incoming = columns[bit]
+            column = []
+            for i in range(width):
+                if 0 <= bit - i < width:
+                    term = graph.AND(a[i], b[bit - i])
+                    if signed and ((i == width - 1) != (bit - i == width - 1)):
+                        term = graph.NOT(term)
+                    column.append(term)
+            if signed and bit in (width, 2 * width - 1):
+                column.append(CONST1)
+            column.extend(incoming)
+            while len(column) >= 3:
+                total, carry = graph.full_adder(column.pop(0), column.pop(0), column.pop(0))
+                column.append(total)
+                columns[bit + 1].append(carry)
+            if len(column) == 2:
+                total, carry = graph.full_adder(column[0], column[1], CONST0)
+                result.append(total)
+                columns[bit + 1].append(carry)
+            else:
+                result.append(column[0] if column else CONST0)
+        return result[:out_width]
+    return describe
