@@ -110,7 +110,9 @@ energy and end-to-end snapshots are:
   nRRD/nFAW activation window; follow-up: PRADA ref. [27], silicon-PIM power
   handling, BLP vs SALP limits reported separately, why SALP looks cheaper;
   third pass: activation-rate mechanism (VPP / array supply), PRADA tested
-  per rail, HBM, per-rail ACT-equivalent token budget;
+  per rail, HBM, per-rail ACT-equivalent token budget; fourth pass
+  (2026-11-26): exhaustive PuD-literature and artifact survey of activation
+  power treatment, taxonomy, per-wordline model tested, revised reference;
   data and scripts in `experiments/pud_peak_power/`)
 
 ## Plans (`plans/`)

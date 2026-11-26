@@ -1427,3 +1427,561 @@ Suggested paper wording:
 > the tFAW budget (VPP-rail model; array-rail model as sensitivity) and
 > report the unconstrained case as an upper bound that would require vendor
 > validation of the VPP generator and array regulator."
+
+
+---
+
+# Fourth pass (2026-11-26): exhaustive survey of how PuD papers treat activation power
+
+Purpose: test the third pass's reference model (§12: "every raised wordline
+counts as one ACT against 4 per tFAW") against everything the PuD /
+in-DRAM-computing literature, its code artifacts and the DRAM design
+literature say. It is done independently and does not assume §1–§12.
+
+Labels (as in the third pass):
+- **[S]** primary source quote (document, page or section). Page numbers
+  are PDF pages unless "printed" is given.
+- **[C]** code: repository, commit, file:line.
+- **[D]** derived here; the arithmetic is shown.
+- **[U]** unknown or not obtained.
+
+Method:
+- Every paper was read as PDF text (PyMuPDF), NFKC-normalised. Without
+  normalisation, math-italic "𝑡𝐹𝐴𝑊" in Proteus and the Oliveira thesis is
+  missed.
+- Each paper was searched for: tFAW/FAW/"four activation", tRRD/RRD, power,
+  peak, current, charge pump/pump, VPP, wordline driver, IR drop, thermal,
+  budget, bank(-level) parallel, subarray, simultaneous, CACTI/SPICE/
+  DRAMPower. "Not stated" below means none of these produced a relevant hit
+  outside the reference list.
+- Code artifacts were cloned and read, not built or run.
+- Quotes re-checked by hand in this pass are marked ✓: ELP2IM, Chatterjee,
+  Proebsting, SiMRA Fig. 5, MIMDRAM `dram_ctrl.cc`, upstream
+  `ddr4_pum.py`, PipeDRAM `sks_integration.py`.
+
+## Fourth-pass direct answers
+
+- **Taxonomy (§14).** 43 PuD / in-DRAM-compute works were classified
+  (plus 5 single-operation characterisation works, theses and surveys):
+  - (i) 31 are silent on any activation-rate or power limit while
+    reporting multi-bank or multi-subarray parallelism, or report
+    single-op characterisation only;
+  - (ii) 4 acknowledge the limit and exempt it or assume it away (PRADA,
+    pLUTo, Proteus, Sieve);
+  - (iii) 7 apply tFAW/tRRD or another activation limit (Buddy TR /
+    Seshadri thesis, ELP2IM, Count2Multiply, HiRA, PULSAR, CODIC, PUDTune);
+    MIMDRAM's gem5 code also does, although its paper is silent;
+  - (iv) 2 impose an explicit power budget (ELP2IM, ARTEMIS);
+  - (v) 1 measures power on silicon (SiMRA; average, one module, rail and
+    method not stated).
+
+  The bins overlap: ELP2IM is in (iii) and (iv), SiMRA in (i) and (v).
+- **No paper counts every raised wordline as one ACT.** The strictest
+  published practice charges one ACT, or one tFAW slot, per *command or
+  operation*:
+  - MIMDRAM's gem5: one slot per AAP [C];
+  - HiRA: per activation;
+  - Count2Multiply: per AAP;
+  - ELP2IM: halves banks per window, rule unstated.
+
+  The §12 reference model is therefore **more pessimistic than anything
+  published**. It is not supported as an equivalence:
+  - Proebsting ✓: about 80% of an ACT's VPP charge goes to select lines,
+    not the wordline.
+  - DDR4/DDR5 externalised VPP but kept a page-size-dependent tFAW.
+  - Fine-grained-activation papers budget tFAW per amount of array
+    activated (Chatterjee ✓, FGDRAM, Sectored DRAM).
+  - SiMRA ✓: 32 simultaneously raised rows in one subarray cost +9% module
+    average power over ACT+PRE.
+
+  It is a defensible **pessimistic bound**, not the reference (§16).
+- **Which rail binds on DDR4: not established by any source.**
+  - VPP-generator statements are mostly pre-DDR4 or LPDDR (Gillingham,
+    Samsung 1995, Hynix 2009, Shevgoor's DDR3 reasoning).
+  - DDR4-era statements name sensing current through the array regulator
+    (Mukundan, IBM, DDR4), or both the LDO and the pump (Newton, SK hynix).
+  - Both IDD and IPP scale with page size.
+- **Recommended reference instead (§16):** per-subarray activation-event
+  accounting, close to the third pass's array token.
+  - One ACT-equivalent per subarray sensing event, plus a fractional
+    weight (about 0.2–0.3) per extra row raised in an already-selected
+    subarray, `x k` across subarrays.
+  - Keep tRRD-like spacing between events.
+  - The per-wordline VPP token is the pessimistic bound; unconstrained is
+    the optimistic bound (the field's majority).
+  - A refresh-rate envelope (about 2x the tFAW row rate) is a datasheet-
+    backed intermediate.
+- **Code artifacts (§15):**
+  - Only MIMDRAM's gem5 applies tRRD/tFAW to PuD commands, one slot per
+    AAP. Its multi-bank runs are simulated.
+  - Proteus, pLUTo, PipeDRAM and the DRISA-style models multiply or divide
+    by #subarrays × #banks analytically.
+  - Proteus and pLUTo have only toy tFAW variants.
+  - PipeDRAM implements tFAW but turns it off.
+  - Upstream Ramulator 2 `DDR4_PUM` exempts PuD commands from
+    nRRDS/nRRDL/nFAW explicitly, as does EasyDRAM's ROWC.
+- **Unknown:** no paper or patent measures or simulates the instantaneous
+  supply current of multi-wordline activation, or of multi-bank /
+  multi-subarray activation above the tFAW rate (§17).
+
+## 13. Per-paper extraction
+
+Columns follow the brief:
+- **Par.**: parallelism evaluated;
+- **tRRD/tFAW**;
+- **Power**: treatment;
+- **Multi-row supply cost**: circuit statements;
+- **Si**: real-silicon evidence;
+- **Code**: artifact.
+
+"—" means not stated (searched as in the Method).
+
+### 13.1 Ambit / RowClone lineage and SAFARI frameworks
+
+| Paper (version read) | Par. | tRRD/tFAW | Power | Multi-row supply cost | Si | Code |
+| --- | --- | --- | --- | --- | --- | --- |
+| RowClone, MICRO'13 (omutlu/pub PDF) | FPM in-subarray; PSM between banks; 8 banks/rank simulated. p5: "not possible in today's DRAM chips to activate multiple subarrays within the same bank simultaneously" | — | energy only, Rambus + Micron models (p8) | FPM changes "the input to the subarray row decoder from src to dst" (p4); no supply text | — | — |
+| Buddy-RAM TR, arXiv 1611.09988v1 | "1, 2, and 4 DRAM banks" (p9) | **applies**: "the controller 1) adheres to power constraints like tFAW" (p8 §5); "Even with power constraints like tFAW, Buddy with two or four banks can achieve close to an order of magnitude higher throughput" (p9) | +22%/extra wordline: "Based on our analysis" (p9) | — | — | — |
+| Seshadri PhD thesis, arXiv 1605.06483v1 (origin of 22%) | 1–4 banks; "26.8X better throughput with 4 banks" (p104) | **applies (stated)**: "adheres to power constraints like tFAW which limit the number of full row activations during a given time window" (p100) | "Rambus model … we increase the energy of the activate operation by 22% for each additional wordline raised … triple-row activation will consume 44% more energy" (p104). No derivation, rail or component | — | — | — |
+| Ambit, MICRO'17 (omutlu/pub PDF) and arXiv 1905.09822v3 | "regular DRAM module with 8 banks" (p10); Ambit-3D 256 banks; "scales linearly with … number of banks or subarrays" (p2) | **silent**: 0 hits; the TR/thesis tFAW sentence is dropped; 1905.09822 Table 1 lists tRAS/tRCD/tRP/tWR only | Rambus power model; "Based on our analysis, the activation energy increases by 22% for each additional wordline raised" (p10). Energy only | split decoder: "complexity of simultaneously raising three wordlines is restricted to the small B-group decoder" (p8 §5.3); no driver/pump/VPP text | — | — |
+| SIMDRAM, ASPLOS'21 (local arXiv 2105.12839v2) | 1/4/16 banks (p12); "banks … can operate in parallel, just like conventional banks"; fn 7 "Ambit's throughput scales proportionally to bank count" | silent; only "one-per-cycle" command issue | "CACTI … each additional simultaneous row activation increases energy consumption by 22%" citing Ambit; "both SIMDRAM's throughput and power consumption increase proportionally to the number of banks" (p12) | — | — | (gem5 lives in the MIMDRAM repo) |
+| MIMDRAM, HPCA'24 (local 2402.19080v2) | mats concurrently; sensitivity "1–64 [subarrays] per bank … 1–16 per rank" (p14) | paper silent; **code enforces per AAP** (§15) | CACTI + 22% (p11) | — | — | CMU-SAFARI/MIMDRAM |
+| Proteus, arXiv 2501.17466v2 | "64 subarrays in only one DRAM bank" (p12); fn 9 C/A bus allows "up to 84 DRAM subarrays" | **acknowledged, assumed non-binding**: "SALP is limited by the tFAW … protects against the deterioration of the DRAM reference voltage … DRAM manufacturers have been able to relax tFAW substantially … [Micron/Broadcom press release 2013] … targeted reduction … for PIM [HBM-PIM, Newton] … tFAW likely does not limit Proteus' scalability" (§5.5 p11) | CACTI 7 + 22% (p11); Perf/W | — | — | CMU-SAFARI/Proteus |
+| pLUTo, MICRO'22 (arXiv 2104.07699v6) | 16-subarray default; sweep 1–2048 (DDR4) | **acknowledged; headline tFAW = 0**: Table 3 "unthrottled rate of row activations (tFAW = 0s)"; §5.5 same "reference voltage" text; §8.7 "limits the activation rate … to meet power and reliability constraints"; sweep 0–100% of 13.328 ns gives "approximately 20% for tFAW = 100%"; "more powerful charge pumps could further relax power constraints" (p15) | CACTI 7 per-command energy; "does not vary with different degrees of subarray-level parallelism" | — | — | CMU-SAFARI/pLUTo |
+| PipeDRAM, MICRO'26 (local arXiv 2609.30998v2) | 32 subarrays, one bank (p10); mats as pipeline stages | own design silent; about Proteus: "constrained by the DRAM power-delivery limits, e.g., tFAW" (p15) | CACTI + 22% (p10) | — | — | CMU-SAFARI/PipeDRAM (tFAW off, §15) |
+| DaPPA, arXiv 2310.10168v3 | SIMDRAM cost model; counts not stated | — | none | — | — | CMU-SAFARI/DaPPA |
+| NN-PIM edge-to-cloud, IEEE Micro'22 (arXiv 2209.08938v2) | "scales linearly with the number of DRAM banks … all 16 DRAM banks" (p11) | — | — | — | — | — |
+| Hajinazar thesis (2109.05881v1); Oliveira thesis (2508.19868v1) | as SIMDRAM; as MIMDRAM/Proteus | silent; Proteus §5.5 verbatim (p163) | CACTI + 22% | — | — | — |
+| Surveys: Modern Primer (2012.03112v5); "Data where it makes sense" (1903.03988v1); Memory-centric (2305.20000v2, 2412.19275v1, 2505.00458v2) | — | — | PuM "low additional area and power overheads" (Primer p17); thermal only for 3D PnM | — | 2412.19275 summarises COTS results | — |
+
+### 13.2 Other PuD / in-DRAM compute
+
+| Paper (version read) | Par. | tRRD/tFAW | Power | Multi-row supply cost | Si | Code |
+| --- | --- | --- | --- | --- | --- | --- |
+| **ELP2IM**, HPCA'20 (NSF PAR 10216636) ✓ | 8 banks; with and without constraint | **applies**: "We first conduct the experiment without power constraint, which means DRAM can activate all 8 banks simultaneously (even it is not realistic)"; under the constraint Ambit throughput "drops up to ∼83%"; ELP2IM "number of activated banks in the same activate window is now decreased to the half, from 8 to 4 … only drops 56%" (p10). TRA "challenges inherent power constraint, e.g. tFAW" (p1). Exact counting rule not stated | H-SPICE + Micron DDR3 power; reports power. "∼22% for each wordline, which can be attributed to the low power efficiency of charge pump" (p9; ELP2IM's attribution, not Ambit's) | oAAP "aggravates the burden on charge pump, which drives the wordlines" (p2); Ambit "limited by the power delivery network and charge pumps, which have limited capacity to simultaneously drive multi-wordline in different banks" (p9); only source cited is Shevgoor | — | — |
+| **PRADA**, ICCAD'24 (local) | 16-bank DDR4; concurrent-bank count not stated; TRA "3 WLs are enabled sequentially" (p5); up to 10RA | **explicit exemption** (§5.6 p6; quoted in §1.2): tRRD/tFAW consider "Read and Write commands … data in/out", so PuD activations are "free from these timing constraints" | per-op energy (Fig. 9); model source not stated | — | — | — |
+| **PAGE**, DAC'26 (local) | 1–16 mats × 16 banks | not listed (Table 1) | "Mat-level parallelism could increase the current load on DRAM core power supply … activating 1/2/4/8/16 mats can be configured" (§4.1); power model "not disclosed" (p5) | core-supply sentence only | baseline PuD validated on SK hynix DIMMs + DRAM Bender | — |
+| DrAcc, DAC'18 (NSF PAR) | "conservative parallelism at the bank level" (p5), number not given; 16× SALP projection | — | "<2.5W"; "Low Power Mode … decreases the number of active pages"; HSPICE + CACTI. No budget | — | — | — |
+| LAcc, DAC'19 | "all the active pages in banks" | — | "5.3 W" reported | — | — | — |
+| PIM-DRAM, arXiv 2105.03736v3 | "All the banks work in parallel" (p6); quintuple-row activation | — | HSPICE + Rambus; logic power only | — | — | — |
+| DRIM (1904.05782v1), ReDRAM (ICCAD'19), GraphiDe (GLSVLSI'19), Max-PIM (DAC'21), FlexiDRAM (ISLPED'22) | 8 banks / 8 banks / peak / "1024 banks" / 16 banks | — | Spectre / CACTI | — | — | — |
+| Shared-PIM (2408.15489v2) | DDR3 timing | — | Micron + Rambus power × latency | — | — | — |
+| **Sieve**, ISCA'21 (NSF PAR) | "8 concurrently working subarrays" | — | **assumed away**: "not yet feasible, due to power delivery constraints. However, for this experiment, we assume this is not an issue" (p11); DIMM "around 0.37 Watt/GB" (p8) | "6% more energy for each row activation" | — | — |
+| **Count2Multiply** (2409.10136v3) | 1–16 banks, DDR5 | **applies**: one AAP every tAAP + tRRD; "For 16 banks … constrained by the four activation window (FAW) … bounded by tFAW … conservative estimates with a tFAW of 14.5 ns"; all-bank activation "incurs higher power consumption" (p10) | GOPS/W | — | — | unofficial fork only |
+| MVDRAM (2503.23817v2), Clutch (2606.22812v1), PUD-LLM (2611.02401v1), BROAD (2610.02502v2), Terracotta (2610.06475) | 4 modules / 16 banks "explicitly model … BLP" / bank-MIMD / — / 32 banks | — | CACTI; Clutch "22% … as reported using real DRAM chips in [SiMRA]", a misattribution (SiMRA reports no 22%) | — | MVDRAM, Clutch latency on COTS DDR4 | — |
+| **ARTEMIS** (2407.12638v1, HBM, mixed analog) | — | — | "overall power budget … 60W, in alignment with the HBM conventional DRAM power budget [FGDRAM]" (p9) | — | — | — |
+| ATRIA (2105.12781v1), AGNI (2302.07746v1), MAC-DO (2207.07862v3) | 8 banks / — / analog | — | "average power consumption of 23.4W" / added-circuit pumps / µW | — | — | AGNI SPICE |
+| PUDTune (2505.05266) | "16 bank-parallel PUD under ACT power constraints" (p4), rule unspecified | applies (unspecified) | — | — | DDR4 on DRAM Bender | — |
+
+### 13.3 Real-chip multi-row activation
+
+| Paper (version read) | Activated simultaneously | tRRD/tFAW | Power / current | Supply findings | Code |
+| --- | --- | --- | --- | --- | --- |
+| ComputeDRAM, MICRO'19 | 3 rows / subarray, DDR3; multi-bank "can enhance … by interleaving" (future) | — | VAMPIRE model, not measured | VDD sweep 1.2–1.6 V: slow first ACT at low voltage, timing-related | — |
+| FracDRAM, MICRO'22 (not ISCA) | up to 4 rows | — | — | 1.4 V PUF test only | — |
+| QUAC-TRNG, ISCA'21 | 4 rows; "four banks from different bank groups … due to DDR4's short … tRRD_S" (p8), analytic | tRRD_S only; tFAW 0 hits | — | — | — |
+| D-RaNGe (HPCA'19); CODIC (ISCA'21, 2106.05632v1) | single-row; Ramulator banks | CODIC: "while meeting the JEDEC timing specifications (e.g., tRCD, tFAW)" (p11); vendors "know the exact internal DRAM internal power restrictions" | DRAMPower | — | — |
+| HiRA, MICRO'22 (local) | 2 rows, isolated subarrays, ~6 ns apart; bank 0 | **applies (sim)**: "Each refresh and row activation in a HiRA operation is counted as a row activation with respect to … tFAW … within the power budget of a DRAM rank" (§5.2 p10) | — | — | — |
+| **SiMRA**, DSN'24 (local 2405.06081v1) ✓ | 2–32 rows, one subarray; 16 banks tested one at a time | — | **measured average power, one module**; "extended version" for method not found (fn 10). Fig. 5 read off plot [D]: ACT+PRE ≈ 40.8, 2 rows ≈ 42.3, 32 rows ≈ 44.6, REF ≈ 56.6, WR ≈ 46.6 mW. Instrument, rail(s), loop rate: [U] | VPP 2.5 → 2.1 V lowers success "by at most 0.41%" (Obs. 4); "Simultaneous many-row activation power draw likely meets the power budget of DDR4 chips" (Obs. 5). VPP "used exclusively to assert a wordline" (fn 1) | CMU-SAFARI/SiMRA-DRAM (single bank) |
+| PULSAR (2312.02880v2, earlier SiMRA) | 16 banks in application evaluation | **applies (asserted)**: "We count PULSAR's row activations … with respect to … tFAW" (App. A p16); multi-row counting rule not stated | — | — | — |
+| FCDRAM, HPCA'24 (local) | "up to 48 DRAM rows in two neighboring subarrays" | — | — | limit attributed to SA drive strength ("not all sense amplifiers are strong enough"), not supply | CMU-SAFARI/FCDRAM (single bank) |
+| SiMRA-TRNG (2510.20269), SiMRA-PUF, PuDHammer, PuDGhost, DejaVu | TRNG: "APA … in four DRAM banks concurrently", analytic | — | — | PuDGhost: staged activation for interference, not power | SiMRA-TRNG, SiMRA-PUF repos |
+| PiDRAM, TACO'22; DRAM Bender, TCAD'23 | serialized POC ops; tester | see §15 | DRAM Bender: datasheet IDD "do not cover the worst-case (i.e., peak)"; equipment "<10 kHz"; DDR4 rail-shunt setup "work-in-progress" (p12–13) | — | §15 |
+| VAMPIRE, SIGMETRICS'18; Yağlıkçı DSN'22 | single-row loops | — | VAMPIRE: average, all pins, readings "every hundreds of microseconds"; DSN'22: VPP shunt removed, no current measured | DSN'22: VPPmin 1.4–2.4 V across modules; tRCDmin rises as VPP falls | VAMPIRE, RowHammer-reduced-VPP repos |
+
+### 13.4 Substrate and fine-grained-activation papers (activation-power evidence)
+
+| Paper (version) | Statement |
+| --- | --- |
+| SALP, ISCA'12 (local) | MASA "must still obey timing constraints such as tFAW and tRRD" (§5.3) |
+| LISA HPCA'16, FIGARO MICRO'20, NoM CAL'20, CLR-DRAM ISCA'20, GS-DRAM MICRO'15 | silent on tFAW; energy via Micron/DRAMPower. FIGARO: "row decoder hierarchy … cannot simultaneously drive two wordlines" |
+| Cooper-Balis & Jacob, IEEE Micro'10 | tFAW/tRRD "limit the current draw within a DRAM device by spreading out bank activations"; activation power assumed ∝ row fraction |
+| Udipi, ISCA'10 | "wordlines do not contribute as much to overall DRAM energy"; CACTI split: decoder + wordline + senseamps 1.429 nJ vs bitlines 19.282 nJ |
+| **Chatterjee, HPCA'17** ✓ | "each activate places a lower burden (approximately 1/8th the baseline) on the charge pumps that supply the high Vpp voltage to the MWL. Thus in the same tFAW period, the subchannels architecture can perform 32 activate operations while the baseline can only perform 4" (p5), although "the entire MWL has been driven" (p3); tRRD still enforced |
+| **FGDRAM, MICRO'17** | "smaller DRAM row size … the tFAW … due to power delivery constraints is effectively eliminated … matches the aggregate activation rate in number of bytes that an HBM2 die can sustain under … tFAW" (p7) |
+| **Sectored DRAM**, arXiv 2207.13795v4 | relaxes tFAW to "32 sectors (i.e., the number of sectors in four rows)" (§6.3); "10 activate commands each of which activates one sector … consume 20.34% less power than four activate commands" (Rambus model); but one sector cuts ACT power "by only 12.7% … peripheral circuitry makes up a large proportion" (§7.1). The two figures are not reconciled in the paper |
+| Half-DRAM ISCA'14; PRA HPCA'17 | [U] not obtained |
+
+### 13.5 Near-bank PIM and design sources (re-verified key claims)
+
+- **Newton §III-D** [S, re-verified]:
+  - "Many concurrent ACT command operations cause severe internal voltage
+    drop";
+  - "To reduce tFAW, the internal LDO … and the DC-DC pump driver strength
+    must be increased".
+  - It names **both** the array LDO and the pump.
+- **NeuPIMs** (2403.00579 p6) [S]: "usually for 4 banks at a time due to
+  the power constraints (i.e., tFAW)".
+- **AttAcc** (p6) [S]: an HBM power budget "using the loop pattern of
+  all-bank interleave read current (IDD7)". This is an average budget.
+- **GradPIM** (2102.07511v1 p5) [S], near-bank: scales tFAW/tRRD so that
+  PIM operations "yield the same maximum power" as sequential reads under
+  tFAW/tRRD. This is the only *power-equivalence calibration* of the window
+  found in the PIM literature.
+- **GDDR6-AiM poster** [S]: "ACT4, ACT16". There is no tFAW or power text.
+- Re-verified verbatim [S]: Gillingham US9236095B2; Shevgoor MICRO'13 p2,
+  p6–7; Mukundan ISCA'13 §4; Bhati TC'16; Chang HPCA'14 §4.3.3; Intel
+  US9355688B2; Rambus, Mitsubishi and Micron patents of §9.2.
+- **Proebsting US6373753B1** ✓ (full passage): "The capacitance of one word
+  line may be about 1.5 pF and the total capacitance of the two selected
+  array select lines driven to VPP may be about 7.5 pF. The charge removed
+  from VPP to boost the two selected array select lines … and to boost the
+  selected word line … may be about 20 pC".
+- **New design-side sources:**
+  - Hynix KR20110060719A [S, machine translation]: VPP sags when "four
+    active commands are applied during tFAW"; the fix is an auxiliary pump
+    in that case. A second embodiment covers the BLSA control supply.
+  - Samsung DE69626769T2 (1995) [S]: VPP pumps sequenced "so that the
+    voltage pump circuit can be secured in every tRRD cycle".
+  - AMD US12086418B1 [S]: tFAW "set to limit high row activation power";
+    remedies are "very small row sizes" or "increase the number of voltage
+    pumps … (VPP)".
+  - Burn-in patents, Mitsubishi US5917766A / US6414890B2, KR19990014168A
+    [S]: driving many wordlines at once exceeds the boost supply's
+    capability. They use an external supply in test mode, or accept slow
+    (µs) settling.
+- **DDR5** [S, SK hynix 16Gb]:
+  - tFAW(1K) = max(32 nCK, …) ≈ 11.4–14.5 ns; tFAW(2K) ≈ 14.3–18.2 ns;
+  - VPP is external at 1.8 V;
+  - "each REFsb counts as an ACTIVATE command for the four activate window
+    timing restriction", although REFsb refreshes the same bank in every
+    bank group.
+- **LPDDR4** [S]: "REFpb also counts as bank activation for the purposes of
+  tFAW".
+
+## 14. Taxonomy with counts
+
+PuD / in-DRAM-compute works only. Substrate, near-bank and
+measurement-infrastructure papers are excluded and listed separately below.
+Bins overlap where noted.
+
+| Bin | Count | Papers |
+| --- | ---: | --- |
+| (i) silent on activation-rate/power limits (no limit applied, none discussed) | 31 | RowClone; Ambit MICRO'17 (and 1905.09822); SIMDRAM; MIMDRAM (paper); DaPPA; PipeDRAM (own design); NN-PIM Micro'22; Hajinazar thesis; MVDRAM; Clutch; PUD-LLM; BROAD; Terracotta; PAGE (acknowledges core-supply current qualitatively, applies nothing); DrAcc; LAcc; PIM-DRAM; DRIM; ReDRAM; GraphiDe; Max-PIM; FlexiDRAM; Shared-PIM; ATRIA; MAC-DO; ComputeDRAM; FracDRAM; FCDRAM; SiMRA (DSN text); QUAC-TRNG (tRRD_S only); SiMRA-TRNG |
+| (ii) acknowledge, then exempt or assume away | 4 | **PRADA**: explicit exemption, "RD/WR data in/out" argument, unmeasured. **pLUTo**: headline tFAW = 0; tFAW "may not limit … severely" because vendors relaxed it and charge pumps could be stronger; −20% sensitivity. **Proteus**: "tFAW likely does not limit", citing a 2013 press release, HBM-PIM and Newton. **Sieve**: power delivery "we assume this is not an issue" |
+| (iii) apply tRRD/tFAW or another activation limit | 7 (+ MIMDRAM code) | Buddy TR / Seshadri thesis (stated, 1–4 banks); **ELP2IM** (8 → 4 banks per window); **Count2Multiply** (tRRD per AAP, tFAW across 16 banks); HiRA; PULSAR; CODIC; PUDTune (unspecified "ACT power constraints"); MIMDRAM gem5 code [C] |
+| (iv) explicit power budget | 2 | ELP2IM (power-motivated bank-window rule, SPICE + datasheet power); ARTEMIS (60 W HBM) |
+| (v) measure power on silicon | 1 | SiMRA (average, one module; rail and method unstated). None instantaneous |
+
+Not counted (single-operation characterisation, no parallel throughput
+claim): SiMRA-PUF, PuDHammer, PuDGhost, DejaVu, D-RaNGe.
+
+Excluded from the counts:
+- Substrate: SALP and Chatterjee respect tFAW; Sectored DRAM and FGDRAM
+  relax it per amount activated; LISA, FIGARO, NoM, CLR and GS-DRAM are
+  silent.
+- Near-bank: Newton, NeuPIMs and PipePIM respect tFAW; AttAcc and GradPIM
+  use a power budget.
+
+How the strictest published practice counts:
+- MIMDRAM's gem5 charges one tXAW slot per AAP (two ACTs) [C].
+- HiRA counts each activation.
+- Count2Multiply counts each AAP.
+- PULSAR and ELP2IM do not say how a multi-row activation is counted.
+
+**No paper, artifact or vendor document counts each extra raised wordline
+of a TRA/MAJ/APA as a separate ACT.** Under ELP2IM's constraint, Ambit
+loses up to 83% of throughput. That is the published precedent closest to
+the third pass's −72/−75%.
+
+The 22% genealogy:
+- The Seshadri thesis states it as an assumption with the Rambus model
+  ("we increase … by 22%").
+- Ambit MICRO'17: "Based on our analysis".
+- SIMDRAM, MIMDRAM, Proteus and PipeDRAM cite Ambit.
+- ELP2IM attributes it to "low power efficiency of charge pump"; that is
+  ELP2IM's interpretation.
+- Clutch attributes it to SiMRA silicon, wrongly.
+
+It is an energy multiplier with no stated rail. No paper uses it as a
+current or peak constraint.
+
+## 15. What the code artifacts do [C]
+
+| Artifact (commit) | PuD latency | tRRD/tFAW on PuD | Multi-bank / subarray throughput |
+| --- | --- | --- | --- |
+| **MIMDRAM gem5** (CMU-SAFARI/MIMDRAM 23495f1) ✓ | `aapBank`: tRAS + tWLOV, then tRP | **enforced, one slot per AAP**: `gem5/src/mem/dram_ctrl.cc` L1105 "// enforce tRRD" (all banks), L1117 "// enforce tXAW" pushes one `act_tick` per AAP; DDR4 `tXAW = '50ns'`, `activation_limit = 4` (`DRAMCtrl.py` L566-567) | simulated across `BANK_COUNT 16 × RANK_COUNT 2` (`microworkloads/mimdram.h` L11-20). The scheduler appears to serialise row ops (L1213 `nextReqTime`, inference). `aapBank` sends no ACT to DRAMPower |
+| Proteus (30abc72) | AAP count × 49 ns (`bbop_manager.h` L34-38) | `tfaw_enabled` caps concurrency at 4 subarrays (1 for ≥ 4-bit) (`bbop_manager.c` L167-194, L443-466); no time value | analytic: `parallel_elements = SUBARRAYS * SIMD_WIDTH` (L203-206) |
+| pLUTo (74c2e3a) | units of tACT (`memory_models.py` L116-146) | analytic penalty `tXAW * (q // activation_limit)` (`pluto_sim.py` L88-90), with q already divided by parallelism, so it does not scale with parallelism; tXAW = 13.328 ns | `num_AP*num_rows/parallelism` (L146) |
+| PipeDRAM (3844b6b) ✓ | t_AAP = 46.16 ns (`config.py` L36-41) | SKS sub-simulator has a rolling tFAW with AAP = 2 ACTs (`sks_simulator.py` L137-143, L667-744), but **disabled**: `sks_integration.py` L50 `t_faw = 0.0, # tFAW not modeled in PUD framework`, L67 `tfaw_enabled = False` | analytic `/ num_subarrays / NUM_PARALLEL_BANKS` (`bbop_manager.c` L990-993) |
+| PiDRAM FPGA (9a48d2a) | hard-placed ACT-PRE-ACT | tRRD gates normal and D-RaNGe ACTs (`command_timer.sv` L166); RowClone's second ACT is issued without the `valid` check (`apa_scheduler.v` L87-103); **no FAW anywhere** | ops serialised by handshake |
+| DRAM Bender (ee802e6) | user program | none; tRRD only as constants in a case study | — |
+| SiMRA-DRAM, FCDRAM | APA with t1/t2 in FPGA cycles | none | `NUM_BANKS 1`; banks tested sequentially |
+| **Upstream Ramulator 2 `DDR4_PUM`** (CMU-SAFARI/ramulator2 7bead6c) ✓ | AAP = `nRAS + nRP + (nRP+3)//4` | **explicitly exempt**: `python/ramulator/dram/ddr4_pum.py` L24 "not subject to nRRDS, nRRDL or nFAW", L116 `_ACTIVATION_RATE_LIMITS = {"nRRDS","nRRDL","nFAW"}`, L123; a test asserts the gap is 1 | simulated; banks back-to-back, subarrays `nCCDM` apart |
+| EasyDRAM `DDR5-VRR` (ca6c74e) | ROWC = 3 + nRC | nRRDS/nFAW are ACT→ACT only (L609-610), so ROWC is exempt | simulated |
+| PIM_ACC_SIM (DRISA-style, 462d3f7) | `(mul+add)*tRC` per wave | none | analytic |
+| Not found | SIMDRAM standalone repo (404), HiRA, official Count2Multiply, any Ambit/RowClone gem5 other than MIMDRAM's, PRADA/ELP2IM/DRISA code | | |
+
+Reading:
+- The only PuD simulator that charges the activation window does so
+  per *AAP*, more leniently than per ACT.
+- The headline numbers of SIMDRAM, Proteus, pLUTo and PipeDRAM come from
+  analytic multiplication by subarrays × banks.
+- Upstream Ramulator 2 encodes PRADA's exemption.
+
+## 16. Is "every raised wordline = one ACT" the most pessimistic model, and is it right?
+
+### 16.1 Reasons it is too pessimistic
+
+1. **The VPP charge of an extra wordline is likely well below one ACT's.**
+   - Proebsting ✓: per cycle, the two array select lines (7.5 pF) are 5x
+     the wordline's capacitance (1.5 pF). [D] With the select lines
+     swinging VDD→VPP (≈1.9 V) and the wordline VSS→VPP (4 V), the wordline
+     is about 6 of about 20 pC, i.e. ≈0.3 of the ACT's VPP charge.
+   - Ha's per-mat split (§9.3) gives the sub-wordline 0.03 of 0.17 pF.
+   - An extra row raised in an already-selected subarray (TRA in Ambit's
+     B-group, MAJ in PRADA) reuses the selected decoders and select lines,
+     whether simultaneous or sequential.
+   - [U] For a DDR4 hierarchical wordline, whether MWL/FX are shared
+     between the raised rows depends on the row addresses.
+2. **Within one subarray, multi-row activation has one sensing event.**
+   - The array charge of an extra cell is `γ/(1+γ)` ≈ 0.14–0.25 (§10.1).
+   - Sensing current is what Mukundan (IBM, DDR4), Mitsubishi and Rambus
+     name as the droop source.
+   - Newton (SK hynix, 2020) names both the LDO and the pump.
+3. **DDR4/DDR5 moved VPP to an external pin**, from a 2.5 V / 1.8 V rail.
+   - The stated reason: Kilmer, JEDEC 2011, "Efficiency of VPP pump"
+     [S].
+   - Yet tFAW persisted in DDR4 and DDR5 (DDR5 1K: 32 nCK) and still
+     scales with page size.
+   - The datasheets show page-size scaling on **both** IPP and IDD (DDR5
+     x8 vs x16: IPP7 52.8 vs 73.5 mA; IDD7 312 vs 450 mA [S]).
+   - So the residual reason for tFAW is not identifiable as VPP alone. The
+     pre-DDR4 VPP-pump sources (Gillingham LPDDR2, Samsung 1995, Shevgoor's
+     DDR3 reasoning) do not establish VPP as the DDR4 binder.
+4. **The fine-grained-activation literature budgets the window per amount
+   of array activated, not per command or wordline.**
+   - Chatterjee: 32 ACTs per tFAW for 1/8-row activation, even with the
+     whole MWL driven.
+   - FGDRAM: "aggregate activation rate in number of bytes".
+   - Sectored DRAM: "32 sectors … within a tFAW".
+   - JEDEC charges one ACT for a DDR5 REFsb that refreshes a bank in every
+     bank group.
+5. **Silicon.**
+   - SiMRA ✓: 32 rows raised simultaneously in one subarray draw ≈ 44.6 mW
+     vs ≈ 40.8 mW for ACT+PRE (+9%), below WR and REF (module average).
+   - The same experiment works with VPP lowered to 2.1 V (−16%) with
+     ≤ 0.41% success loss.
+   - [D] If each of the 31 extra wordlines cost one ACT's VPP charge
+     (≈62 pC × 2.5 V ≈ 0.16 nJ, §9.3), the op would cost ≈ 5 nJ more. A
+     +3.8 mW difference then implies ≤ 0.8 M ops/s, i.e. one op per
+     ≥ 1.3 µs.
+   - Caveat: the loop rate and the measured rails are not stated. If VPP
+     came from the separate bench supply (as in SiMRA's VPP sweeps), VPP
+     current was not in the measurement at all.
+   - This is **weak** evidence that the extra wordlines are cheap. It is
+     **not** evidence about multi-bank bursts.
+6. **Refresh demonstrates headroom above the tFAW row rate.**
+   - DDR4 8Gb: 128 rows per tRFC 350 ns, i.e. ≈ 7.9 rows per 21.66 ns,
+     ≈ 2x the 4/tFAW rate [D, §1.1].
+   - DDR5 16Gb: ≈ 2.5x [D, survey].
+   - Refresh stays inside the IDD7/IPP7 averages and is vendor-staggered
+     (Mukundan, Bhati, Chang). So the supplies can carry about 2x the
+     external ACT rate when sequencing is controlled.
+7. **Publication practice.**
+   - No published model counts per wordline. The strictest artifact
+     (MIMDRAM) counts per AAP.
+   - A reviewer can cite Proebsting, the DDR4 VPP externalisation, SiMRA
+     and the fine-grained-activation papers against a per-wordline charge.
+
+### 16.2 Reasons it may be right, or even optimistic
+
+1. **Extra wordlines do load VPP roughly additively.**
+   - Burn-in/stress patents (Mitsubishi US5917766A, US6414890B2,
+     KR19990014168A) state that driving many wordlines at once exceeds the
+     boost generator's capability. Designers then supply VPP externally or
+     accept µs settling, which ns-scale PuD cannot.
+   - Chatterjee ties the VPP pump burden to the number of local wordlines
+     raised. A full-row extra wordline raises local wordlines in every mat,
+     i.e. a full-row LWL load.
+2. **Vendor and design statements tie tFAW/tRRD to the VPP generator.**
+   - Gillingham;
+   - Samsung 1995 (pump per tRRD);
+   - Hynix 2009 (VPP sag at 4 ACT/tFAW, auxiliary pump);
+   - AMD 2023 ("increase the number of voltage pumps … (VPP)");
+   - Shevgoor ("charge pump violations typically happen before IR-drop
+     violations" in 2D).
+   - Even with an external 2.5 V pin, Intel US9355688B2 says on-die pumps
+     remain.
+3. **Multi-bank and lockstep cases can exceed what any window model
+   captures.**
+   - A `k`-subarray or all-bank command fires several sensing events in
+     the same instant. tRRD (≥ 3.3 ns) forbids that for ACTs.
+   - Rambus: "With multiple banks simultaneously doing a row sense, the
+     current spike effect can be additive".
+   - A rolling-window count without spacing is optimistic for the
+     sub-tFAW peak.
+4. **PuD raises more wordlines per unit time than refresh**, and without
+   vendor staggering.
+   - Our 16-Bank trace has 26 `ACT_PUD*` plus 16 senses per 26 CK (§10.1):
+     ≈ 6.5x the tFAW wordline rate and ≈ 3x the refresh row rate.
+5. **Commercial PIM never exempts activations.**
+   - Newton gangs 4 per tFAW.
+   - NeuPIMs: 4 banks "due to the power constraints (i.e., tFAW)".
+   - HBM-PIM keeps baseline timing.
+   - AiM's ACT16 provision is unknown.
+
+### 16.3 Which rail, and which accounting unit
+
+- **Evidence ranking [D/inference]:**
+  - For **DDR4/DDR5**, no source isolates the binder.
+  - Post-2010 sources that discuss DDR4-class parts name sensing current
+    (Mukundan) or both rails (Newton, AMD).
+  - VPP-only statements are older, LPDDR, or about test modes.
+  - Page-size scaling implicates both rails.
+  - The supportable reading is **"both rails, unknown ratio", with the
+    array supply at least co-binding on DDR4**.
+- **Accounting unit, by rail:**
+  - *Array supply* → **sensing events** (subarrays amplified), plus a small
+    restore term per extra connected cell.
+  - *VPP* → **wordline charge**. For an extra row in an already-selected
+    subarray, that is a fraction (≈ 0.2–0.3 by Proebsting/Ha) of a full
+    ACT's VPP, not 1. For a row in a newly selected subarray it is ≈ 1.
+  - *Energy budget* → (average/thermal, AttAcc/GradPIM style) is a
+    separate, slower constraint.
+- **Convergence [D]:** with fractional VPP weights `w ≈ 0.2–0.3`:
+  - MAJ3 costs 1 + 2w ≈ 1.4–1.6 VPP ACT-eq vs 1.4 array ACT-eq;
+  - RowCopy costs 1 + w ≈ 1.2–1.3 vs 1.2.
+  - The two rails then give nearly the same budget. Only `w = 1` (the
+    §12 VPP token) separates them.
+
+### 16.4 Judgment
+
+- **The "every raised wordline = 1 ACT" model:**
+  - It is the most pessimistic physically motivated model, and more
+    pessimistic than every published PuD treatment.
+  - It is an **upper bound on VPP cost**, conditional on `w = 1`. Proebsting
+    and SiMRA argue against `w = 1`; burn-in patents show only that the
+    load is additive.
+  - It is **not** the right reference.
+- **Most defensible reference:** per-subarray activation events against the
+  4-per-tFAW budget, with tRRD-like spacing between events.
+  - Weights: 1 per sensing event per subarray, about 0.2 per extra raised
+    row in a selected subarray, `x k`.
+  - This is the third pass's `token-array` (weights 0.2, 0.2, 1, 1, 1, 0
+    `x k`): BLP 124 (−51%), SALP 125 (−55%) [M, §12].
+  - It matches JEDEC semantics, where one ACT is one sensing event of a
+    page. It matches the fine-grained-activation literature, the DDR4-era
+    sensing-current sources, and the `w ≈ 0.2–0.3` VPP reading.
+  - It is the strictest model a PuD reviewer is likely to accept as
+    physical.
+  - Open check: the opt-in token mode applies no nRRD to PuD commands
+    (§12), so the spacing part is not yet modelled.
+- **Defensible range, with expected reception:**
+
+  | Model | Result vs free | Expected reception |
+  | --- | --- | --- |
+  | Unconstrained (PRADA, SIMDRAM, upstream Ramulator 2) | 0% | Accepted by most of the field. Now attackable: ELP2IM, pLUTo, Proteus, PipeDRAM and a 2026 power-delivery survey (secondary) name the constraint |
+  | Refresh-rate envelope (≈ 8 events per tFAW on DDR4 8Gb) | [U] not simulated | Datasheet-backed. Optimistic, because it lacks vendor staggering |
+  | Per-command counting (MIMDRAM gem5: AAP = 1 slot; HiRA, C2M) | ≈ (ii-a)/(ii-b): BLP −27%, SALP 0 or −35% | Has published precedent; easy to defend as "what the field's simulator does" |
+  | Sensing-event / array token (reference) | BLP −51%, SALP −55% | Physical, explainable |
+  | Per-wordline VPP token | BLP −72%, SALP −75% | Likely challenged as overly pessimistic unless framed as a bound. Comparable to ELP2IM's −83% for Ambit, which passed review at HPCA |
+
+## 17. What is known and unknown on instantaneous current (item B)
+
+**Known:**
+- SiMRA's average module power for 2–32-row APA in one subarray (method not
+  public).
+- Datasheet time-averages (IDD/IPP).
+- Design statements that four ACTs per tFAW stress VPP and sensing supplies
+  (§13.5).
+- Burn-in patents: many simultaneous wordlines exceed boost capability.
+- Refresh runs at about 2–2.5x the tFAW row rate under vendor staggering.
+
+**Unknown [U]. No paper or patent found measures or simulates:**
+- the instantaneous VPP or VDD current, or the droop, of TRA/MAJ/APA;
+- multi-bank or multi-subarray activation above the tFAW rate;
+- PuD error rates as a function of activation rate.
+
+Measurement infrastructure is the limiting factor:
+- VAMPIRE reads averages "every hundreds of microseconds".
+- DRAM Bender's rail-shunt setup is "work-in-progress".
+- The Yağlıkçı DSN'22 setup removed the VPP shunt.
+
+The SiMRA extended version holding the Fig. 5 method was not found.
+
+## 18. What this means for our paper (item D)
+
+- **Frame the limit as a new, quantified observation, not an assumption.**
+  - Most PuD works (31 of 43) ignore it; 4 assume it away.
+  - Prior work that did apply it found large losses (ELP2IM: Ambit −83%;
+    pLUTo −20% for one query).
+  - State this survey's finding: no published PuD model or artifact counts
+    multi-row activations per wordline, and none measures concurrent PuD
+    current.
+- **Report a band, not a point.**
+  - Unconstrained, i.e. the field's convention and an upper bound requiring
+    vendor validation.
+  - Per-command (published simulator practice).
+  - **Sensing-event reference.**
+  - Per-wordline VPP bound.
+  - Add a sweep of the extra-wordline weight `w` ∈ {0.2, 0.5, 1}, which
+    joins the reference to the bound.
+  - Report BLP and SALP separately, as before.
+- **To avoid the "overly pessimistic" dismissal:**
+  - Do not make per-wordline the headline.
+  - Show that conclusions that survive the reference model are robust.
+  - Cite Proebsting, Chatterjee, Sectored DRAM, FGDRAM and SiMRA for why
+    the extra wordline is fractional.
+- **To avoid the "ignores a real constraint" attack:**
+  - Cite the design sources: Gillingham, Hynix KR20110060719A, Newton,
+    Mukundan, AMD, GDDR6 datasheet.
+  - Cite ELP2IM's and NeuPIMs' precedent.
+  - Show where the unconstrained result depends on exceeding about 2x the
+    refresh-demonstrated row rate.
+- **State plainly what would settle it:** VPP and VDD rail shunts
+  sampled at ≥ 100 MHz, or droop probes, plus error rate, for TRA/MAJ in
+  1–16 Banks and `k` subarrays at rates of 1–8 events per tFAW on DDR4
+  (DRAM Bender class), or a vendor statement.
+
+## 19. Where this pass contradicts earlier sections
+
+1. **§1.2:** "Ambit … SIMDRAM … MIMDRAM … PipeDRAM: All use CACTI + 22%"
+   and "None models tFAW".
+   - Ambit MICRO'17 used the **Rambus** model.
+   - The Buddy TR and Seshadri thesis state that the controller "adheres to
+     power constraints like tFAW".
+   - MIMDRAM's gem5 code **enforces** tRRD and tXAW on AAPs.
+2. **§1.3 summary** ("Every PuD simulator surveyed … leaves PuD activations
+   unconstrained"): false for MIMDRAM's gem5, ELP2IM's evaluation and
+   Count2Multiply. It remains true for SIMDRAM, Proteus, pLUTo (headline),
+   PipeDRAM, PRADA, PAGE and upstream Ramulator 2.
+3. **§1.2:** "ComputeDRAM/RowClone: not checked". Now checked: both are
+   silent (§13).
+4. **§9.2 / §9.3** use Proebsting's 20 pC as wordline charge per ACT. The
+   full passage attributes most of that charge to **array select lines**
+   (7.5 pF vs a 1.5 pF wordline). This undercuts §10.1's VPP weight of 1
+   per `ACT_PUD`/`ACT_PUD_OC` in an already-selected subarray.
+5. **§9.1 / §12** treat the VPP generator as the best-sourced binder and
+   make the VPP token the reference. This pass finds:
+   - the VPP-specific sources predate DDR4's external VPP or concern LPDDR
+     or test modes;
+   - DDR4-era sources name sensing current or both rails.
+
+   The reference should be the sensing-event (array) token, with the VPP
+   token as the pessimistic bound (§16.4). The §12 suggested paper wording
+   ("VPP-rail model; array-rail model as sensitivity") should be inverted.
+6. **§10.3** quotes pLUTo's tFAW sentence without noting that its headline
+   results use **tFAW = 0** and its tFAW code penalty does not scale with
+   parallelism.
+7. **Minor:**
+   - FracDRAM is MICRO'22, not ISCA'22.
+   - PipePIM is TCAD 2024.
+   - The 22% genealogy is in §14.
+
+## 20. Not obtained
+
+| Source | Attempts |
+| --- | --- |
+| DRISA (MICRO'17) | arXiv (none), ACM DL / IEEE (403); a search snippet claims "the power budget is a hard constraint" [U, unverified, do not cite] |
+| SCOPE (MICRO'18), ROC (DAC'19) | dblp / Xplore only, no open copy |
+| Ali et al., in-DRAM bit-serial addition (TCAS-I 2020); "dual-contact cell" paper | no open copy; dual-contact paper not identified (needs title) |
+| Half-DRAM (ISCA'14), PRA (HPCA'17) | typeset/scispace, author pages (404), ACM/IEEE blocked |
+| SiMRA extended version (Fig. 5 method) | arXiv 2405.06081 has only v1; PULSAR v1/v2 lack it |
+| Proteus ICS'25 camera-ready | arXiv v2 read; §5.5 identical in the Oliveira thesis |
+| GDDR6-AiM ISSCC'22, HBM-PIM ISCA'21 / ISSCC'21, PipePIM TCAD'24, TransPIM, AXDIMM | paywalled or HTML only |
+| JESD79-4/JESD79-5 tFAW rationale, LPDDR5 tFAW | not public / not found |
+| Not re-verified this pass | Vogelsang MICRO'10, Ha thesis, D. Wang thesis, Voltron, Yağlıkçı DSN'22 numbers beyond those quoted above |
+
+Semantic Scholar returned HTTP 429 throughout. IEEE-only PuD papers outside
+the named list may be under-sampled.
