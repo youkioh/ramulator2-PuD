@@ -139,6 +139,45 @@ def fp8_main():
           "fp32: exact product in binary32 + chained binary32 RNE adds (d MUL + d-1 ADD)")
 
 
+def pipeline_main():
+    """Hand-ported Builder programs vs the baseline pipeline (``majgraph``)."""
+    from . import majgraph as mg, widening as wi, widening_fp8 as wf
+    from .fp8 import E4M3
+
+    def line(name, hand, piped):
+        (h, ht), (p, pt) = hand, piped
+        print(f"{name:26s} {h['primitives']:>7} {h['commands']:>8} {h['latency_ns'] / 1000:>9.1f} {ht:>5}   "
+              f"{p['primitives']:>7} {p['commands']:>8} {p['latency_ns'] / 1000:>9.1f} {pt:>5}   "
+              f"{p['latency_ns'] / h['latency_ns']:>5.2f}x")
+
+    def total(costs):
+        out, temporaries = Counter(), 0
+        for record, t in costs:
+            out += record
+            temporaries = max(temporaries, t)
+        return out, temporaries
+
+    piped = lambda describe: cost(mg.compile_circuit(describe)[0])
+    print("\nHand-ported Builder vs baseline pipeline (prims, cmds, latency us, temp rows)")
+    print(f"{'':26s} {'hand':>7} {'':>8} {'':>9} {'':>5}   {'pipeline':>7}")
+    line("INT8 ADD (8-bit)", cost(build_int8_add()), piped(mg.int_add(8, 8)))
+    line("INT8 MUL 8x8->16", cost(build_int8_mul_wide()), piped(mg.int_multiply(8, 16)))
+    field = wf.field_width(E4M3)
+    line("E4M3 multiply-align", _fixed_mul_cost("e4m3"), piped(mg.fp8_mul_fixed(E4M3)))
+    for d in (64, 128):
+        steps = accumulation_steps(d)
+        line(f"INT8 dot product d={d}",
+             total([cost(build_int8_mul_wide())] * d + [_accumulate_cost(a, o) for a, o in steps]),
+             total([piped(mg.int_multiply(8, 16))] * d
+                   + [piped(mg.accumulate(a, PRODUCT_WIDTH, o)) for a, o in steps]))
+        steps = wf.accumulation_steps(E4M3, d)
+        line(f"E4M3 fused dot d={d}",
+             total([_fixed_mul_cost("e4m3")] * d
+                   + [_fixed_accumulate_cost("e4m3", a, o) for a, o in steps]),
+             total([piped(mg.fp8_mul_fixed(E4M3))] * d
+                   + [piped(mg.accumulate(a, field + 1, o, sign_carry=True)) for a, o in steps]))
+
+
 def main():
     print("INT8 dot product of d elements (d MUL + d-1 serial ADD), default-layout lowering")
     print(f"{'d':>4} {'mode':>6} {'PS bits':>7} {'temp':>5} {'prims':>8} {'cmds':>8} {'latency us':>11} {'vs int8':>8}")
@@ -157,3 +196,4 @@ def main():
 if __name__ == "__main__":
     main()
     fp8_main()
+    pipeline_main()

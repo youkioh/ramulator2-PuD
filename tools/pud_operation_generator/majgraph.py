@@ -318,34 +318,86 @@ def int_add(width, out_width, *, signed=True):
     return describe
 
 
-def int_multiply(width, out_width, *, signed=True):
+def multiply_bits(graph, a, b, *, signed=False):
     """Column-compression multiplier (same column order as ``integer._build_multiply``)."""
+    width = len(a)
+    if len(b) != width:
+        raise ValueError("equal operand widths required")
+    columns = [[] for _ in range(2 * width + 1)]
+    result = []
+    for bit in range(2 * width):
+        incoming = columns[bit]
+        column = []
+        for i in range(width):
+            if 0 <= bit - i < width:
+                term = graph.AND(a[i], b[bit - i])
+                if signed and ((i == width - 1) != (bit - i == width - 1)):
+                    term = graph.NOT(term)
+                column.append(term)
+        if signed and bit in (width, 2 * width - 1):
+            column.append(CONST1)
+        column.extend(incoming)
+        while len(column) >= 3:
+            total, carry = graph.full_adder(column.pop(0), column.pop(0), column.pop(0))
+            column.append(total)
+            columns[bit + 1].append(carry)
+        if len(column) == 2:
+            total, carry = graph.full_adder(column[0], column[1], CONST0)
+            result.append(total)
+            columns[bit + 1].append(carry)
+        else:
+            result.append(column[0] if column else CONST0)
+    return result
+
+
+def int_multiply(width, out_width, *, signed=True):
     def describe(graph):
         a = [graph.input(f"A{i}") for i in range(width)]
         b = [graph.input(f"B{i}") for i in range(width)]
-        columns = [[] for _ in range(2 * width + 1)]
-        result = []
-        for bit in range(2 * width):
-            incoming = columns[bit]
-            column = []
-            for i in range(width):
-                if 0 <= bit - i < width:
-                    term = graph.AND(a[i], b[bit - i])
-                    if signed and ((i == width - 1) != (bit - i == width - 1)):
-                        term = graph.NOT(term)
-                    column.append(term)
-            if signed and bit in (width, 2 * width - 1):
-                column.append(CONST1)
-            column.extend(incoming)
-            while len(column) >= 3:
-                total, carry = graph.full_adder(column.pop(0), column.pop(0), column.pop(0))
-                column.append(total)
-                columns[bit + 1].append(carry)
-            if len(column) == 2:
-                total, carry = graph.full_adder(column[0], column[1], CONST0)
-                result.append(total)
-                columns[bit + 1].append(carry)
-            else:
-                result.append(column[0] if column else CONST0)
-        return result[:out_width]
+        return multiply_bits(graph, a, b, signed=signed)[:out_width]
+    return describe
+
+
+def accumulate(acc_width, addend_width, out_width, *, sign_carry=False):
+    """Signed ``A + B -> R``. With ``sign_carry`` the top addend bit is a sign that
+    extends the addend and is also the carry-in (one's-complement term, AMX-FP8 sum)."""
+    def describe(graph):
+        a = [graph.input(f"A{i}") for i in range(acc_width)]
+        b = [graph.input(f"B{i}") for i in range(addend_width)]
+        left = a + [a[-1] if a else CONST0] * (out_width - acc_width)
+        body = b[:-1] if sign_carry else b
+        right = body + [b[-1]] * (out_width - len(body))
+        return ripple_add(graph, left, right, b[-1] if sign_carry else CONST0)[0]
+    return describe
+
+
+def fp8_mul_fixed(format_):
+    """AMX-FP8 ``convert_fp8_to_int64`` product: (mant_a * mant_b) << (e_count_a + e_count_b),
+    XORed with the sign; the sign is the last output (see ``widening_fp8``)."""
+    from .widening_fp8 import field_width
+
+    def describe(graph):
+        f, e = format_.fraction_bits, format_.exponent_bits
+        operands = []
+        for name in "AB":
+            bits = [graph.input(f"{name}{i}") for i in range(format_.total_bits)]
+            fraction, exponent, sign = bits[:f], bits[f:f + e], bits[-1]
+            hidden = exponent[0]
+            for bit in exponent[1:]:
+                hidden = graph.OR(hidden, bit)
+            count = ripple_add(graph, exponent, [hidden] * e)[0]     # exp - 1, or 0 if exp == 0
+            operands.append((fraction + [hidden], count, sign))
+        value = multiply_bits(graph, operands[0][0], operands[1][0])
+        sums, carry = ripple_add(graph, operands[0][1], operands[1][1])
+        limit = field_width(format_)
+        for k, enable in enumerate(sums + [carry]):
+            step = 1 << k
+            shifted = []
+            for i in range(min(len(value) + step, limit)):
+                keep = graph.AND(graph.NOT(enable), value[i]) if i < len(value) else CONST0
+                move = graph.AND(enable, value[i - step]) if i >= step else CONST0
+                shifted.append(graph.OR(keep, move))
+            value = shifted
+        sign = graph.XOR(operands[0][2], operands[1][2])
+        return [graph.XOR(bit, sign) for bit in value] + [sign]
     return describe
