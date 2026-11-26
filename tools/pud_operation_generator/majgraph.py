@@ -422,3 +422,52 @@ def fp8_mul_fixed(format_):
         sign = graph.XOR(operands[0][2], operands[1][2])
         return [graph.XOR(bit, sign) for bit in value] + [sign]
     return describe
+
+
+def fixed_to_fp32(width, factor):
+    """Two's-complement fixed point (unit ``2**-factor``) -> binary32, round to nearest even.
+
+    Follows ``convert_int128_to_fp32`` of the Intel AMX-FP8 pseudocode
+    (319433-062, pp. 3-7..3-9): magnitude, normalize the leading one to the top
+    bit, round at L/G/sticky (``RndAdd1 = G & (L | sticky)``), then
+    ``exp = 127 + Jbit_position - factor + Ovf``. A zero input gives +0.
+    The normalization is a binary search over shift distances (as in AritPIM).
+    """
+    def describe(graph):
+        bits = [graph.input(f"A{i}") for i in range(width)]
+        sign = bits[-1]
+        value = ripple_add(graph, [graph.XOR(bit, sign) for bit in bits], [CONST0] * width, sign)[0]
+        if width < 26:                               # keep L, G and a sticky position
+            value = [CONST0] * (26 - width) + value
+        size = len(value)
+        step = 1
+        while step * 2 < size:
+            step *= 2
+        max_shift, kept = 2 * step - 1, {}
+        while step:
+            occupied = value[size - step]
+            for bit in value[size - step + 1:]:
+                occupied = graph.OR(occupied, bit)
+            value = [graph.MUX(occupied, value[i], value[i - step]) if i >= step
+                     else graph.AND(occupied, value[i]) for i in range(size)]
+            kept[step] = occupied
+            step //= 2
+        nonzero = value[-1]
+        mantissa = value[size - 24:]                 # L is mantissa[0]
+        guard = value[size - 25]
+        sticky = value[0]
+        for bit in value[1:size - 25]:
+            sticky = graph.OR(sticky, bit)
+        round_up = graph.AND(guard, graph.OR(mantissa[0], sticky))
+        rounded, overflow = ripple_add(graph, mantissa, [CONST0] * 24, round_up)
+        # Jbit_position = (width - 1) - shift, and shift = max_shift - sum(kept steps)
+        # in the padded frame of ``size`` bits whose top bit is original bit width-1.
+        base = 127 - factor + (width - 1) - max_shift
+        if not 0 <= base < 256:
+            raise ValueError("exponent offset outside the binary32 field")
+        offset = [CONST1 if (base >> i) & 1 else CONST0 for i in range(8)]
+        distance = [kept.get(1 << i, CONST0) for i in range(8)]
+        exponent = ripple_add(graph, offset, distance, overflow)[0]
+        exponent = [graph.AND(nonzero, bit) for bit in exponent]
+        return rounded[:23] + exponent + [graph.AND(nonzero, sign)]
+    return describe

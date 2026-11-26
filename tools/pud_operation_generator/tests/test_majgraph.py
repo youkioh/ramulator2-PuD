@@ -70,6 +70,29 @@ class MajGraphTests(unittest.TestCase):
                         for n in range(lanes)]
             self.assertEqual(acc, expected, format_.name)
 
+    def test_fixed_to_fp32_matches_the_amx_conversion(self):
+        import random
+        from pud_operation_generator import amx_fp8_reference as amx
+        from pud_operation_generator.fp8 import E4M3, E5M2
+        from pud_operation_generator.widening_fp8 import accumulator_width
+        rng = random.Random(7)
+        for format_, type_, factor in ((E4M3, amx.HF8, 18), (E5M2, amx.BF8, 32)):
+            width = accumulator_width(format_, 64)
+            high = (1 << (width - 1)) - 1
+            values = [0, 1, -1, high, -high, 3 << 24, -(3 << 24), (1 << 25) - 1]
+            for _ in range(600):
+                magnitude = rng.getrandbits(rng.randint(1, width - 1))
+                values.append(rng.choice((-1, 1)) * magnitude)
+            for _ in range(200):                     # exact ties and near-ties at G
+                top = rng.randint(25, width - 2)
+                mantissa = (1 << 23 | rng.getrandbits(23)) << 1 | 1
+                shifted = mantissa << (top - 24)
+                values += [shifted, -shifted, shifted + rng.choice((1, -1))]
+            builder, _ = mg.compile_circuit(mg.fixed_to_fp32(width, factor))
+            got = [v & 0xFFFFFFFF for v in run(builder, {"A": (values, width)}, len(values))]
+            self.assertEqual(got, [amx.convert_int128_to_fp32(v, type_, type_) for v in values],
+                             format_.name)
+
     def test_int_accumulate_widths(self):
         from pud_operation_generator.widening import accumulation_steps
         for terms, (acc_width, out_width) in enumerate(accumulation_steps(16), start=1):
