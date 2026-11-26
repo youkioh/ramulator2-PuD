@@ -5,8 +5,8 @@ Implements the protocol of
 §4 as amended by its independent review §6.4 (R1–R7 binding; §6 wins where it
 disagrees with §4). The e2e host model no longer uses these measurements as
 input (since `MODEL_VERSION attacc-1` it follows AttAcc's formulation,
-decision H §5); they are a supporting check that the host operations are
-memory-bound. The earlier calibrated models (phase5-3, phase5-4) took their
+decision H §5); they are a supporting check that the accumulation, softmax
+and dot-product operations are memory-bound. The earlier calibrated models (phase5-3, phase5-4) took their
 `[M]` rates from `derive_params.py`. Results, conditions and deviations: the report's section
 "Measurement results" (§7, 128 instances per socket, 2026-11-24; §7.6, the
 headline-size unit, 2026-11-26), `data/tables.md` and
@@ -174,8 +174,9 @@ kernel.
 Historical (stage 2, phase5-3 / phase5-4): the `C_lo` rates and the `noop`
 dispatch were the `[M]` parameters of the calibrated host model. The current
 host model follows AttAcc (decision H §5) and uses none of them; the
-measurements show that the host operations' in-cache compute is far below
-their memory term at the modeled DDR4 bandwidth.
+measurements show that the accumulation, softmax and processor-only
+dot-product kernels are memory-bound at the modeled DDR4 bandwidth (no
+weight-GEMV kernel was measured).
 
 ## Headline-size unit (`head512_t32`, 2026-11-26)
 

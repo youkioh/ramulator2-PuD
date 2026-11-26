@@ -12,13 +12,14 @@ Decision
 
 Labels: **[U]** = user-fixed fact or core choice 3A (2026-11-20);
 **[P]** = delegated derived decision for batch review; **[A]** = default value
-that is a modeling assumption, configurable; **[M]** = default value derived
-from the stage-1 host-kernel measurement (`experiments/host_kernels/`,
-2026-11-24), with its derivation rule (§10 "Host-compute calibration").
+that is a modeling assumption, configurable; **[AttAcc]** = a formula or
+constant taken from the AttAcc simulator source (§5).
 
 **1. System and scale-down rule** (scale-down §7 items 1–8)
 
-- [U] Host: CPU; non-PuD operations are memory-bound. Memory: one channel with
+- [U] Host: CPU, costed per AttAcc (§5; [U] 2026-11-26, which replaces the
+  2026-11-20 "non-PuD operations are memory-bound" rule: under AttAcc's
+  `max(compute, memory)` a large-batch weight layer can be compute-bound). Memory: one channel with
   one DDR4-2400R DIMM, 8Gb x8, 1 rank (`DDR4_PuD_Movement`,
   `MIMDRAM_DDR4_8Gb_x8_v1` placement).
 - [P] Target system: `C_sys` channels, each with one 1-rank DIMM
@@ -54,8 +55,9 @@ from the stage-1 host-kernel measurement (`experiments/host_kernels/`,
   capacity, not time. Background and refresh already cover the whole DIMM.
 - Weights: [U] (2026-11-25) model weights live in separate memory; the
   PuD DIMMs hold KV caches only. The §5 weight phases are kept unchanged as
-  the analytical model of reading them (time `bytes/(eta_mem*BW_peak)` per
-  channel slice and the offline DRAM energy `host_traffic_dram_analytical`),
+  the analytical model of reading them (AttAcc's memory term
+  `bytes/(0.85*BW_peak)`, §5, and the offline DRAM energy
+  `host_traffic_dram_analytical`),
   i.e. the separate memory is modeled as DDR4-2400-class bandwidth and energy
   per slice, identically for both systems; the weights take no capacity in
   the PuD DIMMs.
@@ -153,43 +155,107 @@ RD <ctx...> <row> <first_burst> <count>
   starts at `nWL + nBL_max` while reads and WCK use `nBL_min`, so the burst
   term is not unambiguous); so does any standard without one such pair.
 
-**5. Host computation model** (audit D9; survey §6 items 1, 3)
+**5. Host computation model: AttAcc's formulation** ([U] 2026-11-26)
 
-- [U] Analytical, memory-bound for the host operations' extra DRAM bytes
-  (compute terms for the in-cache work: §10 "Host-compute calibration"):
-  `t_op = extra_dram_bytes / (eta_mem * BW_peak)`, with
-  `BW_peak = 19.2 GB/s` (DDR4-2400, 64-bit) and `eta_mem = 0.85` [A]
-  (AttAcc off-chip efficiency precedent; the plan's calibration run reports
-  Ramulator's achieved streaming efficiency beside it). Results are inserted
-  as `HOST` cycles (`ceil(t_op/tCK)`).
-- Host operations and their extra DRAM bytes per channel slice
-  (`h = H_kv/C_sys` KV heads, weights `w_bytes = 1` [A], activations 1 B):
+- [U] "Do it the AttAcc way": every host operation is costed with the
+  analytical device model of the AttAcc simulator
+  (github.com/scale-snu/attacc_simulator, commit `c600051`, MIT License,
+  © 2024 SCAL, Seoul National University), following its source as closely
+  as possible. The formulas are re-implemented with attribution in
+  `tools/pud_du_generator/host_model.py`; the repository is not vendored. A
+  unit test pins the port to values computed by AttAcc's own `xPU` code.
+- The host is AttAcc's CPU device (`xPU` with `DeviceType.CPU`, the device
+  AttAcc uses for attention-on-CPU). Each host operation is one AttAcc layer,
+  evaluated per socket (all `C_sys` channel slices at once, as AttAcc
+  evaluates per device); a slice's time is the socket time (§1).
 
-| Operation | Extra DRAM bytes | Notes |
+| AttAcc source (`src/`, c600051) | Ours (`host_model.py`) |
+| --- | --- |
+| `devices.py:194-206` `_exec_time`: layer time = `max(compute, max(mem_off, mem_L2))` | `layer_cost` |
+| `devices.py:131-153` `_compute_time`: `FLOPs / (FLOPS_PER_DEVICE * MAX_COMPUTE_UTIL * int(2/dbyte))`; SM occupancy only for GPU (`:135-144`) | `compute_ns` |
+| `devices.py:155-192` `_mem_time`, CPU branch `:190-192`: `off_bytes / (OFF_MEM_BW * MAX_OFF_MEM_BW_UTIL)`, `l2_bytes / L2_MEM_BW` | `socket_memory_ns`; `L2_MEM_BW = inf` (`config.py:104`), so `mem_L2 = 0` |
+| `devices.py:32-104` L1/L2 tile search; `:116-126` FC/MATMUL off-chip traffic of the L2 tile | `_optimal_tile`, `gemm_traffic` (line-by-line port) |
+| `devices.py:109-114` SOFTMAX/ACT/NORM traffic = tensor sizes | `elementwise_layer`, `softmax_layer` |
+| `model.py:36-58` FLOPs (FC/MATMUL `2mnk`, SOFTMAX `5mn`), `:60-81` sizes, `:20-25` `dbyte` (W8A8 = 1) | same |
+| `model.py:172-197` decode layers `qkv`, `score`, `softmax`, `context`, `proj` | §5 table below |
+| `config.py:3-5` `MAX_COMPUTE_UTIL = 0.8`, `MAX_OFF_MEM_BW_UTIL = 0.85` | `max_compute_util`, `max_off_mem_bw_util` [AttAcc] |
+| `system.py:240-258` layers of a decode block summed serially | host phase cycles = sum of its layers' `ceil(t/tCK)` |
+
+- Host layers (per socket; `B` batch, `n` = `n_inst*C_sys` instances, `G`
+  queries per KV head, one byte per element):
+
+| Phase | Layer (AttAcc type) | `m, n, k, numOp` | Memory term |
+| --- | --- | --- | --- |
+| `host_qkv` | `qkv` (FC) | `B, (H_q+2H_kv)*128, d_model, 1` | analytical (§1a weights memory) |
+| `host_softmax` | PuD: `score_accumulation` (elementwise) | `adds` FLOPs; in = partial sums, out = `n*G*L` B | in: simulated RD; out: analytical |
+| | proc.: `score` (MATMUL) | `G, L, 128, n` | K: simulated `rd_k`; Q, output: analytical |
+| | `softmax` (SOFTMAX) | `1, L, 1, n*G` | analytical (`2*n*G*L` B) |
+| `host_proj` | PuD: `context_accumulation` (elementwise) | `adds` FLOPs; out = `n*G*128` B | in: simulated RD; out: analytical |
+| | proc.: `context` (MATMUL) | `G, 128, L, n` | V: simulated `rd_v`; S, output: analytical |
+| | `proj` (FC) | `B, d_model, H_q*128, 1` | analytical |
+
+- [P] *Simulated memory term.* Bytes moved between the host and the PuD
+  DIMMs (replica and append writes, partial-sum read-back, the baseline's
+  K/V) are simulated in Ramulator2 (§2), not costed by AttAcc's analytical
+  term. For a layer that reads such bytes, the simulated RD duration `T_sim`
+  takes the place of their share of AttAcc's `bytes/(0.85*BW)`, so the layer
+  costs `max(compute, T_sim + T_rest)` (`T_rest` = its analytical bytes /
+  `(0.85*BW)`); the RD phases already contain `T_sim`, so the host phase is
+  charged `max(compute - T_sim, T_rest)`. Same rule for both systems; nothing
+  is charged twice. The composer re-simulates until the injected HOST cycles
+  match the simulated RD durations (an RD phase precedes the host phase it
+  feeds, so this converges). Rejected alternative: charge the simulated RD as
+  a separate additive transfer (like AttAcc's inter-device `X2G` layer,
+  `devices.py:240-246`) and the layer only `max(compute, T_rest)`; AttAcc
+  counts a device's reads of its own memory in the layer's memory term, which
+  is what the host's reads of the DIMMs are.
+- CPU device parameters (AttAcc's `make_xpu_config` keys, `config.py:72-149`):
+
+| AttAcc key | Value | Label / source |
 | --- | --- | --- |
-| QKV generation | `h*d_model*(G+2)*128*w_bytes + B*d_model` | weight slice + input |
-| Score accumulation, scale, softmax | 0 | operates on read-back data |
-| Context accumulation | 0 | operates on read-back data |
-| Output projection | `h*G*128*d_model*w_bytes` | per-slice partial |
+| `FLOPS_PER_DEVICE` (16-bit) | 12.288 TFLOPS | [A] EPYC 9335: 32 cores x 3.0 GHz base (vendor table, not the AMD datasheet) x 128 FLOP/cycle (2 x 512-bit `vdpbf16ps`) |
+| `OFF_MEM_BW_PER_DEVICE` | `C_sys` x 19.2 GB/s = 153.6 GB/s | [P] the simulated DDR4-2400 channels (§1) |
+| `L2_MEM_BW_PER_DEVICE` | inf | as AttAcc's A100a CPU entry (`config.py:104`) |
+| `NUM_CORE` | 32 | [A] EPYC 9335; used only by AttAcc's tile search (`devices.py:62-70`) |
+| `L1_CAP_PER_CORE` / `L2_CAP_PER_DEVICE` | 48 KiB / 128 MiB | [A] EPYC 9335 L1d / L3 (lscpu); AttAcc's A100a CPU entry also puts the L3 size here (`config.py:107`) |
+| data type | W8A8 (`dbyte = 1`) | [A] one-byte weights and activations |
 
-- [P] Compute terms (accumulation, scale + softmax, processor-only dot
-  products, one dispatch per host phase, optional GEMV compute bound) are
-  defined in §10 "Host-compute calibration"; the phase-5 terms
-  `host_accumulate_rate` / `host_elementwise_rate` are replaced by it.
-- [P] The DRAM energy of these analytical bytes is added offline as category
+- Not applicable to a CPU host (GPU-only in AttAcc, dropped, not replaced):
+  SM-occupancy scaling of compute and bandwidth (`devices.py:135-144,
+  179-186`; AttAcc's CPU branch omits it too), the A100-fitted ACT/NORM
+  linear terms (`:164-176`; our layer boundary has no ACT/NORM), the NVLink
+  latency fit (`:228-238`), and the PIM pipeline/parallel-FF heuristics
+  behind flags (`system.py:110-187`).
+- Where AttAcc's code could not be followed literally:
+  - partial-sum accumulation has no AttAcc layer (AttAcc's PIM returns
+    finished dot products); it is costed by AttAcc's elementwise rule
+    (traffic = input + output tensors, one FLOP per add);
+  - GQA: AttAcc's decode layers use `m = 1` per head (`model.py:179-189`,
+    `gqa_size` unused); ours use `m = G` queries sharing one K/V;
+  - AttAcc doubles the 16-bit peak for one-byte data (`devices.py:147`).
+    This is kept, although Zen 5 has no FP8 arithmetic (INT8 VNNI is 2x
+    BF16; FP8 must be decoded).
+- Analytical host traffic (weights, activations, softmax and accumulation
+  intermediates) is modeled as DDR4-2400-class traffic outside the simulated
+  DIMMs: time by AttAcc's memory term, DRAM energy offline as category
   `host_traffic_dram_analytical = bytes/64*(chips*E_RD + E_IO) +
-  bytes/8192*chips*E` (streaming: one ACT+PRE per 8 KiB row; constants from
-  the plugin record). It is part of layer totals, not of attention-core
-  totals, and is applied identically to the baselines.
-- The cross-slice sum of projection partials (`B*d_model` values per channel)
-  is excluded and its byte size reported. Residual, norm, and FFN are outside
-  the layer boundary.
+  bytes/8192*chips*E` (constants from the plugin record), part of layer
+  totals, identical in both systems.
+- The cross-slice sum of projection partials (`B*d_model` values per
+  channel) is excluded and its byte size reported. Residual, norm, and FFN
+  are outside the layer boundary.
+- Supporting check only (not a model input): the kernel measurements of the
+  [methodology report](../references/investigations/2026-11-24-host-compute-measurement-methodology.md)
+  and `experiments/host_kernels/` show that the accumulation, softmax and
+  processor-only dot-product kernels' measured compute is below their memory
+  term at the modeled bandwidth (memory-bound), as this model also finds.
 
 **6. Composition and measurement boundary** (audit D10, F12)
 
 - [U] One simulation run per decode step; phases are sequential with global
-  barriers and no overlap across phases. Within a phase all instances proceed
-  concurrently subject to the simulator.
+  barriers and no overlap across phases (AttAcc's serial layer sum). Within a
+  phase all instances proceed concurrently subject to the simulator. A host
+  layer overlaps only its own memory term (§5).
 - Phase list (`G` rounds each for Score and Context):
 
 ```text
@@ -212,7 +278,7 @@ host_qkv(HOST) -> transpose -> wr_kv_append
 **6a. `(d,u)` selection predictor** (gap L2)
 
 - [P] For every feasible `(d,u)` and `k`, an analytical predictor estimates
-  the step latency: host phases as §5; transfers `bytes/(eta_mem*BW_peak)`;
+  the step latency: host phases as §5; transfers `bytes/(0.85*BW_peak)`;
   each PuD phase `max(max over Banks of sum of primitive latencies of its
   row-sets, total commands * 1 CK)`, with per-request-type latencies measured
   once by single-request simulation. For each (shape, format, `k`), the named
@@ -228,9 +294,8 @@ host_qkv(HOST) -> transpose -> wr_kv_append
   `host_qkv -> wr_kv_append -> rd_k -> host_softmax -> rd_v -> host_proj`;
   K and V are streamed as RD of whole rows of a horizontal layout (consecutive
   bursts of consecutive rows, Banks interleaved by the address mapping). Same
-  host model (incl. dispatch, softmax and the same composition rule), same
-  energy model; its Score/Context dot products are charged at measured
-  optimised-kernel rates by default (§10 "Host-compute calibration").
+  host model: its Score/Context are AttAcc MATMUL layers whose K/V traffic is
+  the simulated stream (§5), same energy model.
 
 **8. Host energy and metrics** (survey §6 items 8–9)
 
@@ -239,8 +304,9 @@ host_qkv(HOST) -> transpose -> wr_kv_append
   the host drives transfers; it is idle only during PuD phases; in the
   processor-only baseline it is active throughout). Defaults `P_idle = 50 W`
   [A], `P_active = 150 W` [A]. Every result is reported with and without
-  `E_host`. With calibrated host rates this is modeled energy = modeled
-  duration x assumed power, not a measured host energy.
+  `E_host`. AttAcc has no usable CPU energy: its `ENERGY_TABLE['CPU']` is all
+  zeros ("TODO", `config.py:27-33`) and its CPU I/O path sets energy 0 ("we
+  ignore CPU energy", `devices.py:240-246`), so this two-state model stays.
 - Metrics per run: step latency and phase breakdown; layer throughput
   `B/T_step` tokens/s; GFLOPS (system); FLOPs per
   [energy decision §7](pud-energy-power-model.md) with
@@ -310,36 +376,15 @@ host_qkv(HOST) -> transpose -> wr_kv_append
   manifest and controller/frontend counts or phase statistics and writes a
   per-run record `pud-du-sim` v1 that the WU4.2 runner wraps.
 
-*Composer, host model, metrics, runner (Phase 4, 2026-11-20):*
+*Composer, metrics, runner (Phase 4, 2026-11-20; host parts superseded by §5):*
 
-- *Host accumulation term* (deviation-free addition to §5). §5 charges score
-  and context accumulation 0 extra DRAM bytes, which is kept (the read-back
-  bytes are simulated as RD and are not counted twice). With only the
-  memory-bound term, accumulation would cost zero time, which hides the
-  `k`/`(d,u)` trade-off the sweep studies (a smaller `d` means more partial
-  sums to add). A compute term is therefore added: per step,
-  `t_acc = host_adds * C_sys / host_accumulate_rate`, with `host_adds` the W
-  §12 counts (`G*L*(128/d_s-1)` Score and `G*128*(L/d_c-1)` Context adds per
-  instance) and `host_accumulate_rate = 1024` adds/ns per socket **[A]**
-  (32 cores x 2 GHz x one 16-lane FP32 add per cycle, FP8 decode not
-  separately charged; 0 disables the term). Score accumulation is part of
-  `host_softmax`, Context accumulation of `host_proj`; both are reported as
-  the separate latency category `host_accumulation` (the other host time is
-  `host_compute`). The processor-only baseline keeps §7 (memory-bound, no
-  compute); `baseline_compute = "accumulate_rate"` charges its Score and
-  Context MACs (`n_inst*G*L*128` each) at the same rate for sensitivity. The
-  default asymmetry is conservative for PuD.
-- *Host phase cycles.* Each component (`qkv_weights`, `score_accumulation`,
-  `softmax_elementwise`, `context_accumulation`, `projection_weights`) is
-  converted with `ceil(t/tCK)` separately; a phase's HOST cycles are their sum,
-  so the breakdown splits exactly. Weight bytes use the shape's own
-  `G = H_q/H_kv` (matching the manifest's layer FLOPs); accumulation and
-  softmax counts use the simulated layout, so scaled-down runs keep full-size
-  weight phases. All parameters, defaults, labels, and sources are one table
-  (`tools/pud_du_generator/host_model.py` `HOST_DEFAULTS`) exported into every
-  result; `C_sys` is the same value that sets `n_inst`.
-- *Host energy.* `T_active` = cycles of host, WR and RD phases (transposes are
-  0); processor-only: the whole step.
+- *Host phase cycles.* Each host layer is converted with `ceil(t/tCK)`
+  separately; a phase's HOST cycles are their sum. Weight layers use the
+  shape's own dimensions; accumulation and softmax counts use the simulated
+  layout. All parameters are one table (`host_model.py` `HOST_DEFAULTS`)
+  exported into every result.
+- *Host energy.* `T_active` = cycles of host, WR and RD phases; processor-only:
+  the whole step.
 - *Energy scopes.* `core` = the plugin's total DRAM energy of the simulated
   step (dynamic incl. I/O, background, refresh; background accrues during
   host phases too); `layer` = `core + host_traffic_dram_analytical`;
@@ -356,34 +401,23 @@ host_qkv(HOST) -> transpose -> wr_kv_append
   counts (REFab included) / cycles, overall and per phase; flagged when the
   overall or any phase value exceeds 0.7.
 - *Cross-check.* Transfer bytes are the useful simulated WR/RD bytes; the
-  result also reports simulated transfer time and `bytes/BW_peak` over it
-  (achieved streaming efficiency).
+  result also reports simulated transfer time and `bytes/BW_peak` over it.
 - *Predictor (§6a).* Per distinct `(opcode, operand count, k)` of the
   programs, one request alone on row-set 0 without refresh gives its latency
-  (phase end) and issued-command count, cached in `<root>/primitive_costs.json`.
-  A PuD phase is `max(max row-sets per Bank x program latency, row-sets x
-  program commands x 1 CK)`. `predict_candidates` ranks every feasible
-  `(d,u)` (with `(d_c,u_c) = (d_s,u_s)`) for the Phase-5 selection.
+  and issued-command count, cached in `<root>/primitive_costs.json`. A PuD
+  phase is `max(max row-sets per Bank x program latency, row-sets x program
+  commands x 1 CK)`.
 - *Processor-only simulated baseline (§7).* K then V in a horizontal layout,
   V starting at the next 8 KiB row; row `r` of the stream is flat Bank
-  `r mod 16`, Bank row `r div 16` (consecutive rows interleave Banks); each
-  row is one whole-row RD record; the K/V append is 2 bursts per instance and
-  tensor at token `L-1`. Same host model, energy model, refresh and
-  `write_completion_delay`. It does not depend on `(d,u)`, `k`, format or
-  arithmetic variant and is cached once per shape and host/energy
-  configuration. `--baseline simulated` also reports the analytical one.
-- *Prior-art total.* Request counts `(type, k, destinations)` come from the
-  programs (equal to parsing the trace); the CACTI total is reported beside
-  the plugin's PuD dynamic and `dynamic_comparable` energies.
+  `r mod 16`, Bank row `r div 16`; each row is one whole-row RD record; the
+  K/V append is 2 bursts per instance and tensor at token `L-1`. Cached once
+  per shape, format and host/energy configuration.
+- *Prior-art total.* Request counts come from the programs; the CACTI total is
+  reported beside the plugin's PuD dynamic and `dynamic_comparable` energies.
 - *Result and cache.* `tools/pud_du_generator/e2e.py` `compose`, runner
   `experiments/pud_e2e_attention.py`. Result `pud-e2e-result` v1 per run
-  directory `<root>/<shape>-<format>-<variant>-du<d>x<u>-k<k>-<key>` with
-  `result.json` and a one-row `result.csv`; the key hashes the complete
-  configuration (shape dims, sizes, format, `(d_s,u_s,d_c,u_c)`, `k`, ideal
-  flag, arithmetic variant, transfer granularity, refresh, host and energy
-  parameters, trace window, baseline/predictor options, model version). The
-  trace is deleted after a run unless kept; stats, manifest, energy record
-  and window trace stay.
+  directory; the key hashes the complete configuration and `MODEL_VERSION`
+  (`attacc-1` since the AttAcc host model).
 
 *Validation and sweep (Phase 5, 2026-11-20):*
 
@@ -409,99 +443,11 @@ host_qkv(HOST) -> transpose -> wr_kv_append
   batch (`B x n`, so `n_inst x n`) with full-size weight phases, or a longer
   `L`; the sweep driver is `experiments/pud_e2e_results/sweep.py`.
 
-*Host-compute calibration (stage 2, 2026-11-24; [P], delegated by the user):*
-
-Source: the stage-1 measurement on the machine's AMD EPYC 9335 (Zen 5, 32
-pinned physical cores, 512-bit, dispatch + barrier inside every timed phase),
-[methodology report](../references/investigations/2026-11-24-host-compute-measurement-methodology.md)
-§4, §6 (review R1–R9), §7, and `experiments/host_kernels/` (`data/summary.csv`).
-The modeled host is this core complex attached to the simulated 8-channel
-DDR4-2400 memory, a hypothetical pairing; the measured values are a
-calibration of the analytical host model, not a measured host time.
-`MODEL_VERSION phase5-3`.
-
-- *Cost per term.* `t = host_dispatch_ns` once per host phase (3 per step
-  in both systems; a non-ideal transpose phase is a host phase too) plus
-  `work*C_sys/rate` per compute term, rates per socket, each multiplied by
-  `host_rate_scale` (default 1; 0 = compute 0). Defaults `[M]` from the
-  in-cache (`C_lo`) measurements; values and derivation in
-  `experiments/host_kernels/derive_params.py`, checked by a unit test:
-  - dispatch: empty 32-thread phase, sleeping workers 15.0 µs (spinning
-    2.11 µs, option).
-  - accumulation and softmax: one rate per (term, format), the least-squares
-    fit of `t - dispatch = work/rate` over all measured shapes and `(d,u)`:
-    Score 779 / 781 / 2,250, Context 842 / 835 / 2,880 adds/ns (E4M3 / E5M2 /
-    INT8), softmax 201 / 199 / 209 elements/ns. Residual of the composed
-    phase time: within ±16% (±7 µs) at every measured phase except
-    Score `(8,4)`: −12% to −48% (up to −26 µs, INT8 llama3.1-70b), where the
-    per-tile fold/store cost at `u = 4`, `128/d = 16` chunks is not
-    proportional to the adds. A per-shape table was rejected: it cannot cover
-    the unmeasured `(d,u)` the grids sweep, and the fit misstates no best
-    point (all at `d <= 2`) by more than a few µs. A conservative
-    (minimum) rate was rejected: it overcharges the `d = 1` best points by up
-    to 2.9x.
-  - processor-only dot products (`baseline_compute = "measured"`, default):
-    one rate per (term, format, `G`) at the measured shape of that `G`
-    (`G = 1` gpt3-6.7b, 4 llama3.1-8b, 8 llama3.1-70b),
-    `rate = work/(t - dispatch)`; INT8 `vpdpbusd`, FP8 decode to BF16 +
-    `vdpbf16ps`. A single rate per format was rejected: it misstates
-    `G = 1` by about 2x (−47%), and at 256 instances that is ~0.6 ms of the
-    GPT-3 baseline. An unmeasured `G` uses the next measured `G` above it.
-    Options: `"naive"` (scalar loops, llama3.1-8b only, E4M3 value for both
-    FP8 formats) and `"none"` (phase-5 behaviour, memory-bound only).
-  - `C_hi` (operands cold from the measuring machine's own DRAM, 141–168
-    adds/ns) is exported as a diagnostic only and is never composed with
-    simulated memory time: that machine's read bandwidth (165 GB/s) is close
-    to the simulated 153.6 GB/s peak, so `C_hi` already contains real memory
-    time (methodology §7.5 item 1).
-- *Composition* `host_overlap` (applied identically to both systems):
-  - `"sum"` (default): every host term after the phase that delivers its
-    data, consistent with the strict phases of §6.
-  - `"max"`: only the accumulation terms (PuD) and the dot products
-    (processor-only) may overlap the RD phases that deliver their operands
-    (`rd_<kind>_ps_*`, resp. `rd_k`/`rd_v`); their compute touches no other
-    simulated DRAM bytes. The phase then contains
-    `max(C - tail, M) + tail`, charged after the RD phases as
-    `max(0, C - tail - M) + tail`, with `M` = the simulated RD duration and
-    `tail` = the work in the last record of every Bank chain of the final
-    RD phase (it cannot start before it arrives). This is the review's
-    `max(C, M) + tail` with `C` read as the overlappable compute; the literal
-    form charges the tail twice when `C > M` and can exceed `sum`. Dispatch,
-    softmax, the weight GEMVs (their analytical weight stream would contend
-    with simulated traffic) and transposition stay serial. The composer
-    simulates with full overlap first and re-simulates with the simulated
-    `M` until the injected HOST cycles are consistent (an RD phase precedes
-    the host phase it feeds, so this converges).
-  - Neither rule bounds the truth: coherence/flush of PuD rows, PuD-row
-    memory mapping, host request-issue limits, OS costs (above `sum`) and
-    cross-phase pipelining (below `max`) are not modeled.
-- *Weight GEMVs.* The memory term (§5) stays. `gemv_compute_bound = "on"`
-  (default off, sensitivity) adds `MACs*C_sys/peak` with the register-only
-  instruction peaks (`vpdpbusd` 14,600 MACs/ns for INT8 runs, `vdpbf16ps`
-  7,430 for FP8 runs) — a lower bound on compute, not a measurement —
-  composed with the memory term by `host_overlap`.
-- *Transposition.* Ideal (0) stays the default ([U]). Sensitivity
-  `transposition = "cpu_v2h"` charges each read-back transpose phase one
-  dispatch plus `bytes*C_sys/518 B/ns` (V→H GFNI kernel, fit over gpt3 and
-  llama3.1-70b; the llama3.1-8b run was not cache-resident). The H→V
-  direction of the replica writes was not measured and stays 0.
-- *Host power* stays parametric ([A]). A 210 W active-power point is a
-  sensitivity anchor only: it is the published TDP from a Supermicro table,
-  not verified on the AMD datasheet, and a package design limit, not a
-  measured active power.
-- *Not charged* (disclosed): host-side dispatch/barrier of the WR/RD transfer
-  phases (`1 + 4G` per PuD step, 3 per processor-only step), cache effects
-  between phases, and every item of the `sum`/`max` exclusion list above.
-- *Parameters.* Every new value is a `HOST_DEFAULTS` entry with value, unit,
-  label and source, exported into every result (`--host-param`).
-  `host_model.legacy_overrides(fmt)` (accumulation 1,024 adds/ns, softmax
-  0, dispatch 0, baseline `none`, `sum`) reproduces the phase-5 host cycles
-  exactly (unit test). The processor-only baseline's cache key now includes
-  the format.
-- *Break-even analysis* (review R8): `experiments/pud_e2e_results/breakeven.py`
-  recomposes the host phases of every simulated grid point under modified
-  rates while keeping the simulated non-host phases (exact for the host
-  phases; refresh-alignment shifts are checked against re-simulated points).
+*Host model history.* phase5-1/2: memory-bound host with an assumed
+accumulation rate; phase5-3/4 (2026-11-24/26): rates calibrated from kernel
+measurements, a per-phase dispatch constant and `sum`/`max` composition
+options. Replaced on 2026-11-26 by §5 ([U]); the earlier models are in git
+history and in the methodology report.
 
 Rationale
 
@@ -515,29 +461,22 @@ Rationale
   (no PuD ingress, high cost).
 - Strict phases match the user's choice and keep the breakdown unambiguous;
   pipelining is a later research lever.
-- Treating softmax and accumulation as zero extra traffic follows the
-  user-fixed memory-bound host and avoids double-counting the read-back bytes.
+- Following AttAcc's published formulation (§5) gives a host model with a
+  citable source, one per-layer rule and two constants, instead of
+  project-specific calibration; it is applied identically to both systems.
 - A single 1-rank channel scales exactly by channel count in the model,
   whereas extra ranks share the command bus (scale-down §3.4). `1/C_sys`
   avoids both the pessimistic full-host and the optimistic no-host extremes,
   and both host-on and host-off numbers are reported.
 - Opt-in write completion fixes phase-end timing without changing any
   existing output.
-- Host power defaults are generic server-socket magnitudes; they are
-  parameters because RAPL is not readable on the measuring machine.
-- Host-compute calibration: a measured in-cache rate per term removes an
-  assumed parameter without importing the measuring machine's memory system
-  (every DRAM byte stays simulated or analytical). The per-phase dispatch
-  constant is needed because a rate alone cannot represent the 15 µs fixed
-  cost of each short host phase. `sum` is the default because it is the
-  composition the strict phases imply; `max` is the accumulate-on-arrival
-  alternative a reviewer asks for, restricted to the terms for which it is
-  legitimate. A measured optimised baseline compute replaces the zero-compute
-  baseline, which was a strawman; the naive variant shows the kernel-quality
-  sensitivity.
+- Host power defaults are generic server-socket magnitudes; AttAcc has no
+  CPU energy to follow.
 
 Evidence
 
+- AttAcc source: github.com/scale-snu/attacc_simulator `c600051`, files and
+  lines as cited in §5 (read 2026-11-26).
 - Pipeline, seams, write-completion TODO, refresh status, and decision list
   D7–D11: [audit](../references/investigations/2026-11-20-energy-e2e-simulator-audit.md)
   §C, §D, §F.
@@ -556,19 +495,15 @@ Evidence
 
 Open issues
 
-- Host power, `C_sys`, `eta_mem` and weight precision are assumptions. The
-  separate weight memory is modeled with the DDR4 channel's bandwidth and
-  energy constants; its actual technology is not decided. The host compute rates are calibrated on one machine
-  (shared, BIOS power settings not observable) and paired with a simulated
-  memory system it does not have; no DDR4-era socket was measured, so the
-  slow end of the rate axis is a sensitivity, not data.
-- `host_overlap = "max"` overlaps only accumulation / dot products with
-  their own RD phases; cross-phase pipelining is not modeled.
-- The per-tile cost of the Score fold at small `128/d` (e.g. `(8,4)`) is
-  under-represented by one rate per format (up to −26 µs per phase).
-- Host-op DRAM traffic (weights) is analytical: it is absent from the
-  simulated timeline (no contention, background stays precharged during host
-  phases), and its energy is the offline `host_traffic_dram_analytical`
-  estimate.
-- Phase pipelining across instances or layers is not modeled.
+- Host power, `C_sys`, the CPU peak FLOPS and cache sizes, and weight
+  precision are assumptions. The separate weight memory is modeled with the
+  DDR4 channel's bandwidth and energy constants; its technology is not
+  decided.
+- The modeled host is an EPYC 9335-class core complex on simulated
+  DDR4-2400, a hypothetical pairing. AttAcc's one-byte 2x compute rule does
+  not match FP8 on this CPU (§5).
+- Host-op DRAM traffic other than the PuD-DIMM transfers is analytical: absent
+  from the simulated timeline (no contention), energy offline.
+- Phase pipelining across instances or layers is not modeled (AttAcc's
+  pipeline heuristics are PIM-specific and off by default).
 - Non-ideal transposition (DTU, amplification) is a seam only.

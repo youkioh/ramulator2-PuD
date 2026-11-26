@@ -65,9 +65,8 @@ paths (each affected one carries a dated scope note).
 - [pud-energy-power-model](decisions/pud-energy-power-model.md) — `PuDEnergy`
   plugin, DDR4 IDD constants, `k` scaling, background/refresh, peak power.
 - [pud-e2e-attention-host-model](decisions/pud-e2e-attention-host-model.md) —
-  `PUD_TRACE 3` phases and host RD/WR, analytical CPU host (calibrated host
-  compute rates, `sum`/`max` composition, §10), measurement boundary,
-  baselines, scale-down rule.
+  `PUD_TRACE 3` phases and host RD/WR, CPU host costed with AttAcc's layer
+  formulation (§5), measurement boundary, baselines, scale-down rule.
 
 ## References (`references/`)
 
@@ -101,12 +100,13 @@ energy and end-to-end snapshots are:
 - [e2e attention latency/energy results](references/investigations/2026-11-20-e2e-attention-energy-results.md)
   (headline §11: gpt3-6.7b and llama3.1-8b at the capacity-derived batch on
   the 512-row geometry, weights in separate memory: capacity, `k` gain,
-  PuD vs processor-only, host-rate/SALP/transposition/format sensitivities,
-  K/V placement; §5–§10: the slides-batch, 1,024-row lighter-load regime;
+  PuD vs processor-only under the AttAcc host model, SALP/host/format
+  sensitivities, K/V placement; §5–§10: the slides-batch, 1,024-row lighter-load regime;
   data and scripts in `experiments/pud_e2e_results/`)
 - [host-compute measurement methodology](references/investigations/2026-11-24-host-compute-measurement-methodology.md)
-  (2026-11-24: precedent, soundness review, and the stage-1 host-kernel
-  measurement on the EPYC 9335; data in `experiments/host_kernels/`)
+  (2026-11-24: precedent, soundness review, and the host-kernel measurements
+  on the EPYC 9335, incl. the 2026-11-26 headline-size unit; no longer a
+  model input, a supporting check; data in `experiments/host_kernels/`)
 
 ## Plans (`plans/`)
 

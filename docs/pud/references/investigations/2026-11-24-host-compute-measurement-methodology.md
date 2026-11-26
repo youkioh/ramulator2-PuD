@@ -1,5 +1,11 @@
 # Host-compute measurement methodology: real-CPU kernels + simulated DRAM
 
+> **2026-11-26:** the e2e host model no longer uses this calibration as input;
+> it follows AttAcc's formulation ([decision H §5](../../decisions/pud-e2e-attention-host-model.md)).
+> This report and `experiments/host_kernels/` (incl. the 3,072-instance
+> headline-size unit, `data/headline/`) remain a dated investigation and a
+> supporting check.
+
 Investigation date: 2026-11-24. Repository baseline: `8299bdd` (plus the
 uncommitted energy edits on `feature/pud-energy-e2e`).
 
