@@ -178,6 +178,29 @@ def pipeline_main():
                    + [piped(mg.accumulate(a, field + 1, o, sign_carry=True)) for a, o in steps]))
 
 
+def whole_main():
+    """Each dot product as ONE operation: rows from a single interval allocation."""
+    from . import majgraph as mg
+    from .fp8 import E4M3, E5M2
+
+    print("\nWhole dot product as one operation (baseline pipeline, one interval allocation)")
+    print(f"{'operation':>12} {'d':>4} {'input':>6} {'result':>6} {'temp':>5} {'prims':>8} {'cmds':>8} {'latency us':>11}")
+    programs = [("INT8->INT32", mg.int8_dot_product), ("E4M3->FP32", lambda d: mg.fp8_dot_product(E4M3, d)),
+                ("E5M2->FP32", lambda d: mg.fp8_dot_product(E5M2, d))]
+    for name, make in programs:
+        for d in (8, 32, 64, 128):
+            builder, _ = mg.compile_circuit(make(d))
+            # Row limit raised for counting only: d = 128 has 2,048 input rows.
+            lowered = lower_to_physical(builder, make_default_physical_layout(builder, 8192))
+            prims = lowered.primitives
+            print(f"{name:>12} {d:>4} {len(lowered.designated_inputs):>6} {len(lowered.designated_outputs):>6} "
+                  f"{lowered.additional_temporary_rows:>5} {len(prims):>8} "
+                  f"{sum(COMMANDS[p.opcode](len(p.physical_rows)) for p in prims):>8} "
+                  f"{sum(primitive_latency_ns(p.opcode, len(p.physical_rows)) for p in prims) / 1000:>11.1f}")
+    print("temp: additional temporary rows beyond the 32 result rows (result rows may hold "
+          "intermediates before the final value)")
+
+
 def main():
     print("INT8 dot product of d elements (d MUL + d-1 serial ADD), default-layout lowering")
     print(f"{'d':>4} {'mode':>6} {'PS bits':>7} {'temp':>5} {'prims':>8} {'cmds':>8} {'latency us':>11} {'vs int8':>8}")
@@ -197,3 +220,4 @@ if __name__ == "__main__":
     main()
     fp8_main()
     pipeline_main()
+    whole_main()

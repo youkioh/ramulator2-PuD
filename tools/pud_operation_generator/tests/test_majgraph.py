@@ -93,6 +93,50 @@ class MajGraphTests(unittest.TestCase):
             self.assertEqual(got, [amx.convert_int128_to_fp32(v, type_, type_) for v in values],
                              format_.name)
 
+    def test_whole_dot_products_as_one_operation(self):
+        """One primitive trace per dot product: results and allocator row counts."""
+        import random
+        from pud_operation_generator import amx_fp8_reference as amx
+        from pud_operation_generator.fp8 import E4M3, E5M2
+        from pud_operation_generator.lowering import lower_to_physical, make_default_physical_layout
+        rng = random.Random(8)
+        lanes, d = 128, 4
+        extremes = (0x80, 0x7F, 0x00, 0xFF, 0x7E, 0xFE, 0x01, 0x81)
+
+        def operands():
+            q = [[rng.randrange(256) for _ in range(lanes)] for _ in range(d)]
+            k = [[rng.randrange(256) for _ in range(lanes)] for _ in range(d)]
+            for lane, (x, y) in enumerate((a, b) for a in extremes for b in extremes):
+                for i in range(d):
+                    q[i][lane], k[i][lane] = x, y
+            named = {f"Q{i}_": (q[i], 8) for i in range(d)}
+            named.update({f"K{i}_": (k[i], 8) for i in range(d)})
+            return q, k, named
+
+        signed = lambda byte: byte - 256 if byte & 0x80 else byte
+        q, k, named = operands()
+        builder, _ = mg.compile_circuit(mg.int8_dot_product(d))
+        self.assertEqual(len(builder.outputs["R"]), 32)
+        self.assertEqual(run(builder, named, lanes),
+                         [sum(signed(q[i][n]) * signed(k[i][n]) for i in range(d)) for n in range(lanes)])
+
+        for format_, type_ in ((E4M3, amx.HF8), (E5M2, amx.BF8)):
+            q, k, named = operands()
+            builder, _ = mg.compile_circuit(mg.fp8_dot_product(format_, d))
+            got = [value & 0xFFFFFFFF for value in run(builder, named, lanes)]
+            expected = [amx.convert_int128_to_fp32(
+                amx.dot_int128([q[i][n] for i in range(d)], [k[i][n] for i in range(d)], type_, type_),
+                type_, type_) for n in range(lanes)]
+            self.assertEqual(got, expected, format_.name)
+
+        def temporaries(describe):
+            program, _ = mg.compile_circuit(describe)
+            lowered = lower_to_physical(program, make_default_physical_layout(program))
+            return len(lowered.designated_outputs), lowered.additional_temporary_rows
+
+        self.assertEqual(temporaries(mg.int8_dot_product(8)), (32, 12))
+        self.assertEqual(temporaries(mg.fp8_dot_product(E4M3, 8)), (32, 53))
+
     def test_int_accumulate_widths(self):
         from pud_operation_generator.widening import accumulation_steps
         for terms, (acc_width, out_width) in enumerate(accumulation_steps(16), start=1):

@@ -379,52 +379,62 @@ def int_multiply(width, out_width, *, signed=True):
     return describe
 
 
+def accumulate_bits(graph, acc, addend, out_width, *, sign_carry=False):
+    """Signed ``acc + addend`` at ``out_width`` bits. With ``sign_carry`` the top
+    addend bit is a sign that extends the addend and is also the carry-in
+    (one's-complement term of the AMX-FP8 sum)."""
+    left = acc + [acc[-1] if acc else CONST0] * (out_width - len(acc))
+    body = addend[:-1] if sign_carry else addend
+    right = body + [addend[-1]] * (out_width - len(body))
+    return ripple_add(graph, left, right, addend[-1] if sign_carry else CONST0)[0]
+
+
 def accumulate(acc_width, addend_width, out_width, *, sign_carry=False):
-    """Signed ``A + B -> R``. With ``sign_carry`` the top addend bit is a sign that
-    extends the addend and is also the carry-in (one's-complement term, AMX-FP8 sum)."""
     def describe(graph):
         a = [graph.input(f"A{i}") for i in range(acc_width)]
         b = [graph.input(f"B{i}") for i in range(addend_width)]
-        left = a + [a[-1] if a else CONST0] * (out_width - acc_width)
-        body = b[:-1] if sign_carry else b
-        right = body + [b[-1]] * (out_width - len(body))
-        return ripple_add(graph, left, right, b[-1] if sign_carry else CONST0)[0]
+        return accumulate_bits(graph, a, b, out_width, sign_carry=sign_carry)
     return describe
+
+
+def fp8_mul_fixed_bits(graph, format_, left, right):
+    """AMX-FP8 ``convert_fp8_to_int64`` product: (mant_a * mant_b) << (e_count_a + e_count_b),
+    XORed with the sign; the sign is the last bit (see ``widening_fp8``)."""
+    from .widening_fp8 import field_width
+
+    f, e = format_.fraction_bits, format_.exponent_bits
+    operands = []
+    for bits in (left, right):
+        fraction, exponent, sign = bits[:f], bits[f:f + e], bits[-1]
+        hidden = exponent[0]
+        for bit in exponent[1:]:
+            hidden = graph.OR(hidden, bit)
+        count = ripple_add(graph, exponent, [hidden] * e)[0]     # exp - 1, or 0 if exp == 0
+        operands.append((fraction + [hidden], count, sign))
+    value = multiply_bits(graph, operands[0][0], operands[1][0])
+    sums, carry = ripple_add(graph, operands[0][1], operands[1][1])
+    limit = field_width(format_)
+    for k, enable in enumerate(sums + [carry]):
+        step = 1 << k
+        shifted = []
+        for i in range(min(len(value) + step, limit)):
+            keep = graph.AND(graph.NOT(enable), value[i]) if i < len(value) else CONST0
+            move = graph.AND(enable, value[i - step]) if i >= step else CONST0
+            shifted.append(graph.OR(keep, move))
+        value = shifted
+    sign = graph.XOR(operands[0][2], operands[1][2])
+    return [graph.XOR(bit, sign) for bit in value] + [sign]
 
 
 def fp8_mul_fixed(format_):
-    """AMX-FP8 ``convert_fp8_to_int64`` product: (mant_a * mant_b) << (e_count_a + e_count_b),
-    XORed with the sign; the sign is the last output (see ``widening_fp8``)."""
-    from .widening_fp8 import field_width
-
     def describe(graph):
-        f, e = format_.fraction_bits, format_.exponent_bits
-        operands = []
-        for name in "AB":
-            bits = [graph.input(f"{name}{i}") for i in range(format_.total_bits)]
-            fraction, exponent, sign = bits[:f], bits[f:f + e], bits[-1]
-            hidden = exponent[0]
-            for bit in exponent[1:]:
-                hidden = graph.OR(hidden, bit)
-            count = ripple_add(graph, exponent, [hidden] * e)[0]     # exp - 1, or 0 if exp == 0
-            operands.append((fraction + [hidden], count, sign))
-        value = multiply_bits(graph, operands[0][0], operands[1][0])
-        sums, carry = ripple_add(graph, operands[0][1], operands[1][1])
-        limit = field_width(format_)
-        for k, enable in enumerate(sums + [carry]):
-            step = 1 << k
-            shifted = []
-            for i in range(min(len(value) + step, limit)):
-                keep = graph.AND(graph.NOT(enable), value[i]) if i < len(value) else CONST0
-                move = graph.AND(enable, value[i - step]) if i >= step else CONST0
-                shifted.append(graph.OR(keep, move))
-            value = shifted
-        sign = graph.XOR(operands[0][2], operands[1][2])
-        return [graph.XOR(bit, sign) for bit in value] + [sign]
+        a = [graph.input(f"A{i}") for i in range(format_.total_bits)]
+        b = [graph.input(f"B{i}") for i in range(format_.total_bits)]
+        return fp8_mul_fixed_bits(graph, format_, a, b)
     return describe
 
 
-def fixed_to_fp32(width, factor):
+def fixed_to_fp32_bits(graph, bits, factor):
     """Two's-complement fixed point (unit ``2**-factor``) -> binary32, round to nearest even.
 
     Follows ``convert_int128_to_fp32`` of the Intel AMX-FP8 pseudocode
@@ -433,41 +443,88 @@ def fixed_to_fp32(width, factor):
     ``exp = 127 + Jbit_position - factor + Ovf``. A zero input gives +0.
     The normalization is a binary search over shift distances (as in AritPIM).
     """
+    width = len(bits)
+    sign = bits[-1]
+    value = ripple_add(graph, [graph.XOR(bit, sign) for bit in bits], [CONST0] * width, sign)[0]
+    if width < 26:                               # keep L, G and a sticky position
+        value = [CONST0] * (26 - width) + value
+    size = len(value)
+    step = 1
+    while step * 2 < size:
+        step *= 2
+    max_shift, kept = 2 * step - 1, {}
+    while step:
+        occupied = value[size - step]
+        for bit in value[size - step + 1:]:
+            occupied = graph.OR(occupied, bit)
+        value = [graph.MUX(occupied, value[i], value[i - step]) if i >= step
+                 else graph.AND(occupied, value[i]) for i in range(size)]
+        kept[step] = occupied
+        step //= 2
+    nonzero = value[-1]
+    mantissa = value[size - 24:]                 # L is mantissa[0]
+    guard = value[size - 25]
+    sticky = value[0]
+    for bit in value[1:size - 25]:
+        sticky = graph.OR(sticky, bit)
+    round_up = graph.AND(guard, graph.OR(mantissa[0], sticky))
+    rounded, overflow = ripple_add(graph, mantissa, [CONST0] * 24, round_up)
+    # Jbit_position = (width - 1) - shift, and shift = max_shift - sum(kept steps)
+    # in the padded frame of ``size`` bits whose top bit is original bit width-1.
+    base = 127 - factor + (width - 1) - max_shift
+    if not 0 <= base < 256:
+        raise ValueError("exponent offset outside the binary32 field")
+    offset = [CONST1 if (base >> i) & 1 else CONST0 for i in range(8)]
+    distance = [kept.get(1 << i, CONST0) for i in range(8)]
+    exponent = ripple_add(graph, offset, distance, overflow)[0]
+    exponent = [graph.AND(nonzero, bit) for bit in exponent]
+    return rounded[:23] + exponent + [graph.AND(nonzero, sign)]
+
+
+def fixed_to_fp32(width, factor):
     def describe(graph):
-        bits = [graph.input(f"A{i}") for i in range(width)]
-        sign = bits[-1]
-        value = ripple_add(graph, [graph.XOR(bit, sign) for bit in bits], [CONST0] * width, sign)[0]
-        if width < 26:                               # keep L, G and a sticky position
-            value = [CONST0] * (26 - width) + value
-        size = len(value)
-        step = 1
-        while step * 2 < size:
-            step *= 2
-        max_shift, kept = 2 * step - 1, {}
-        while step:
-            occupied = value[size - step]
-            for bit in value[size - step + 1:]:
-                occupied = graph.OR(occupied, bit)
-            value = [graph.MUX(occupied, value[i], value[i - step]) if i >= step
-                     else graph.AND(occupied, value[i]) for i in range(size)]
-            kept[step] = occupied
-            step //= 2
-        nonzero = value[-1]
-        mantissa = value[size - 24:]                 # L is mantissa[0]
-        guard = value[size - 25]
-        sticky = value[0]
-        for bit in value[1:size - 25]:
-            sticky = graph.OR(sticky, bit)
-        round_up = graph.AND(guard, graph.OR(mantissa[0], sticky))
-        rounded, overflow = ripple_add(graph, mantissa, [CONST0] * 24, round_up)
-        # Jbit_position = (width - 1) - shift, and shift = max_shift - sum(kept steps)
-        # in the padded frame of ``size`` bits whose top bit is original bit width-1.
-        base = 127 - factor + (width - 1) - max_shift
-        if not 0 <= base < 256:
-            raise ValueError("exponent offset outside the binary32 field")
-        offset = [CONST1 if (base >> i) & 1 else CONST0 for i in range(8)]
-        distance = [kept.get(1 << i, CONST0) for i in range(8)]
-        exponent = ripple_add(graph, offset, distance, overflow)[0]
-        exponent = [graph.AND(nonzero, bit) for bit in exponent]
-        return rounded[:23] + exponent + [graph.AND(nonzero, sign)]
+        return fixed_to_fp32_bits(graph, [graph.input(f"A{i}") for i in range(width)], factor)
+    return describe
+
+
+# ---- whole dot products as one operation ---------------------------------------
+
+def int8_dot_product(d):
+    """``sum_i Q_i * K_i`` of ``d`` INT8 pairs -> INT32 (``R0..R31``).
+
+    Products are exact 16-bit values, the running sum uses the smallest width
+    that cannot overflow at each step, and the final sum is sign-extended to
+    the conventional INT32 result. Inputs are ``Q{i}_{bit}`` and ``K{i}_{bit}``.
+    """
+    from .widening import accumulation_steps
+
+    def describe(graph):
+        def product(i):
+            q = [graph.input(f"Q{i}_{bit}") for bit in range(8)]
+            k = [graph.input(f"K{i}_{bit}") for bit in range(8)]
+            return multiply_bits(graph, q, k, signed=True)
+        acc = product(0)
+        for i, (_, out_width) in enumerate(accumulation_steps(d), start=1):
+            acc = accumulate_bits(graph, acc, product(i), out_width)
+        return acc + [acc[-1]] * (32 - len(acc))
+    return describe
+
+
+def fp8_dot_product(format_, d):
+    """Fused dot product of ``d`` FP8 pairs -> binary32 (``R0..R31``).
+
+    Order of the Intel AMX-FP8 ``TDPBF8PS`` family: exact integer products,
+    exact integer sum, one conversion to binary32 (round to nearest even).
+    The final binary32 add into an existing destination is not included.
+    """
+    from .widening_fp8 import accumulation_steps
+
+    def describe(graph):
+        acc = []
+        for i, (_, out_width) in enumerate(accumulation_steps(format_, d)):
+            q = [graph.input(f"Q{i}_{bit}") for bit in range(format_.total_bits)]
+            k = [graph.input(f"K{i}_{bit}") for bit in range(format_.total_bits)]
+            term = fp8_mul_fixed_bits(graph, format_, q, k)
+            acc = accumulate_bits(graph, acc, term, out_width, sign_carry=True)
+        return fixed_to_fp32_bits(graph, acc, 2 * (format_.bias + format_.fraction_bits - 1))
     return describe
