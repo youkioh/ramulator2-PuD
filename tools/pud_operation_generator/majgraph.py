@@ -17,8 +17,10 @@ Exploratory; existing profiles are unchanged. Stages:
      computes that MAJ3, i.e. at a full adder;
    - any other XOR2(a, b) becomes the same form with ``c = 0``.
 3. ``emit`` walks the graph in topological order and writes primitives with no
-   optimization: every operand of a node is copied to fresh rows first
-   (inverted operands by RowCopy then NOT / NOT_COPY). With ``full_adder``
+   optimization: every operand of a node is copied to fresh rows first. An
+   inverted value used by more than one node is produced once (RowCopy, NOT)
+   and copied at each use; one used by a single node is produced in place
+   (RowCopy then NOT / NOT_COPY). With ``full_adder``
    the MAJ3/MAJ5 pair of a full adder is emitted as PRADA's sequence
    (multi-destination copies, TRA, NOT_COPY, 5RA) instead of two
    independent nodes.
@@ -206,7 +208,7 @@ def rewrite(graph, outputs):
     return new, [mapped[lit >> 1] ^ (lit & 1) for lit in outputs]
 
 
-def emit(graph, outputs, *, full_adder=True, constants=("zero", "one")):
+def emit(graph, outputs, *, full_adder=True, share_inverted=True, constants=("zero", "one")):
     """Stage 3: unoptimized primitive sequence in topological order."""
     builder = Builder(list(graph.inputs))
     builder.constants = {builder.zero: 0, **({builder.one: 1} if "one" in constants else {})}
@@ -225,6 +227,11 @@ def emit(graph, outputs, *, full_adder=True, constants=("zero", "one")):
         for lit, positions in groups.items():
             if lit == CONST1:
                 fresh = builder.copy_many(builder.one, len(positions))
+            elif lit & 1 and inverted_uses.get(lit, 0) > 1:
+                if lit not in inverted_row:      # make !v once, then copy it at each use
+                    inverted_row[lit] = builder.copy(row[lit >> 1])
+                    builder.emit("NOT", inverted_row[lit])
+                fresh = builder.copy_many(inverted_row[lit], len(positions))
             elif lit & 1:
                 first = builder.copy(row[lit >> 1])
                 if len(positions) > 1:
@@ -249,6 +256,15 @@ def emit(graph, outputs, *, full_adder=True, constants=("zero", "one")):
                     carry = negated[0] >> 1
                     if graph.nodes[carry] == ("maj", rest) and carry not in pairs:
                         pairs[carry] = node
+    paired_sums = set(pairs.values())
+    inverted_uses, inverted_row = {}, {}
+    if share_inverted:
+        for node in live:
+            record = graph.nodes[node]
+            if record[0] == "maj" and node not in paired_sums:
+                for lit in set(record[1]):
+                    if lit & 1 and lit > CONST1:
+                        inverted_uses[lit] = inverted_uses.get(lit, 0) + 1
     done = set()
     for node in sorted(live):
         record = graph.nodes[node]
@@ -284,7 +300,7 @@ def emit(graph, outputs, *, full_adder=True, constants=("zero", "one")):
     return builder
 
 
-def compile_circuit(describe, *, full_adder=True, rewrite_graph=True):
+def compile_circuit(describe, *, full_adder=True, rewrite_graph=True, share_inverted=True):
     """``describe(graph) -> output literals``; returns (builder, node counts)."""
     graph = Graph()
     outputs = describe(graph)
@@ -293,7 +309,7 @@ def compile_circuit(describe, *, full_adder=True, rewrite_graph=True):
         graph, outputs = rewrite(graph, outputs)
     needs_one = any(CONST1 in graph.nodes[n][1] for n in graph.reachable(outputs)
                     if graph.nodes[n][0] == "maj") or CONST1 in outputs
-    builder = emit(graph, outputs, full_adder=full_adder,
+    builder = emit(graph, outputs, full_adder=full_adder, share_inverted=share_inverted,
                    constants=("zero", "one") if needs_one else ("zero",))
     return builder, {"before": before, "after": graph.count(outputs)}
 
