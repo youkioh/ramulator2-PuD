@@ -132,8 +132,8 @@ def step_metrics(phases, stats, record, trace_rows, components, flops, host_byte
             breakdown["host_compute"] += n - acc
         else:
             breakdown[category] += n
-        # The host is active in host, WR, RD and (non-ideal, H §10) transpose phases.
-        if processor_only or p["kind"] in ("host", "wr", "rd", "transpose"):
+        # The host is active in host, WR and RD phases (transpose phases last 0 cycles, H §2).
+        if processor_only or p["kind"] in ("host", "wr", "rd"):
             active_cycles += n
         dyn, dyn_u = w["dynamic_nj"], w["dynamic_upper_nj"]
         phase_records.append(dict(

@@ -3,10 +3,11 @@
 Implements the protocol of
 [`2026-11-24-host-compute-measurement-methodology.md`](../../docs/pud/references/investigations/2026-11-24-host-compute-measurement-methodology.md)
 §4 as amended by its independent review §6.4 (R1–R7 binding; §6 wins where it
-disagrees with §4). The measured values are wired into the e2e host model
-(`tools/pud_du_generator/host_model.py` `HOST_DEFAULTS`, label `[M]`) by
-`derive_params.py`, checked by a unit test (decision H §10 "Host-compute
-calibration"). Results, conditions and deviations: the report's section
+disagrees with §4). The e2e host model no longer uses these measurements as
+input (since `MODEL_VERSION attacc-1` it follows AttAcc's formulation,
+decision H §5); they are a supporting check that the host operations are
+memory-bound. The earlier calibrated models (phase5-3, phase5-4) took their
+`[M]` rates from `derive_params.py`. Results, conditions and deviations: the report's section
 "Measurement results" (§7, 128 instances per socket, 2026-11-24; §7.6, the
 headline-size unit, 2026-11-26), `data/tables.md` and
 `data/headline/tables.md`.
@@ -24,7 +25,7 @@ python3 experiments/host_kernels/analyze.py experiments/host_kernels/data
 # headline-size unit (2026-11-26; its own data directory, same protocol and gate)
 python3 experiments/host_kernels/run.py --out experiments/host_kernels/data/headline --units head512_t32 --launches 30 --max-attempts 250
 python3 experiments/host_kernels/analyze.py experiments/host_kernels/data/headline
-python3 experiments/host_kernels/derive_params.py                   # [M] parameters, peak check, headline check
+python3 experiments/host_kernels/derive_params.py                   # fitted rates, peak and headline-size checks
 ```
 
 The main data (`data/`) were taken with the binary of `data/build_info.txt`;
@@ -168,17 +169,13 @@ kernel.
 - **Outputs** go to memory and are sampled after every repetition into a
   checksum printed in each launch log (no dead-code elimination possible).
 
-## Mapping to model parameters (`tools/pud_du_generator/host_model.py`)
+## Relation to the host model
 
-| Measured quantity | Model parameter (today) | How it maps |
-| --- | --- | --- |
-| `acc_score` / `acc_context` rate (adds/ns per socket = model adds / phase time) per format and `(d,u)` | `host_accumulate_rate` = 1024 adds/ns/socket `[A]` | model time = `adds*C_sys/rate` per slice = socket adds / rate; one value per format needs a format-keyed parameter (new) |
-| `softmax` rate (elements/ns per socket) | `host_elementwise_rate` = 0 (disabled) | value only |
-| `phase_softmax` time | `host_softmax` phase = score acc + softmax | checks additivity (one dispatch instead of two) |
-| `base_score` / `base_context` rate (MACs/ns per socket) | `baseline_compute = none` (0) | new measured mode with its own rate |
-| `noop` (dispatch + barrier) | none | per-phase constant overhead, not in the model |
-| `transpose_v2h` rate (B/ns per socket) | transposition ideal (`[U]`, 0 s) | sensitivity only |
-| `C_lo` / `C_hi` | — | `C_lo` composed (`sum`: after the RD phase; `max`: overlapping it); `C_hi` diagnostic only, never composed (this machine's DRAM is close to the simulated bandwidth, report §7.5) |
+Historical (stage 2, phase5-3 / phase5-4): the `C_lo` rates and the `noop`
+dispatch were the `[M]` parameters of the calibrated host model. The current
+host model follows AttAcc (decision H §5) and uses none of them; the
+measurements show that the host operations' in-cache compute is far below
+their memory term at the modeled DDR4 bandwidth.
 
 ## Headline-size unit (`head512_t32`, 2026-11-26)
 

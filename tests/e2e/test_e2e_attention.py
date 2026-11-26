@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 from experiments.pud_e2e_attention import main as runner_main
-from tools.pud_du_generator import e2e
+from tools.pud_du_generator import e2e, host_model
 from tools.pud_du_generator.simulate import run as simulate_run
 from tools.pud_energy import oracle
 
@@ -106,22 +106,19 @@ def test_every_metric_recomputed_from_raw_outputs(result):
     assert lat["cycles"] == cycles == front["phase_end_cycles"][-1] == record["cycles"]
     assert lat["ns"] == pytest.approx(T, rel=REL)
 
-    # Host phases: HOST cycles = ceil of each H §5 / §10 component (calibrated E4M3 rates, one
-    # dispatch per host phase, strict sum).
-    def cyc(ns):
-        return math.ceil(ns * 1000 / record["tck_ps"] - 1e-9)
+    # Host phases (H §5, AttAcc layers): HOST cycles = sum of the layers' ceil(max(compute, memory)), the
+    # accumulation layers' memory term including the simulated RD phases that feed them.
     dims = config["shape_dims"]
-    h = dims["H_kv"] / c_sys
-    qkv = h * dims["d_model"] * (dims["G"] + 2) * 128 * p["w_bytes"] + dims["B"] * dims["d_model"] * p["act_bytes"]
-    proj = h * dims["G"] * 128 * dims["d_model"] * p["w_bytes"]
-    bw = p["eta_mem"] * p["bw_peak_gbps"]
-    acc_s = cyc(manifest["host_adds"]["score"] * c_sys / p["rate_acc_score_e4m3"])
-    acc_c = cyc(manifest["host_adds"]["context"] * c_sys / p["rate_acc_context_e4m3"])
-    softmax = cyc(SIZES["n_inst"] * SIZES["G"] * SIZES["L"] * c_sys / p["rate_softmax_e4m3"])
-    disp = cyc(p["host_dispatch_ns"])
-    assert disp > 0 and p["host_overlap"] == "sum"
-    host = {"host_qkv": disp + cyc(qkv / bw), "host_softmax": disp + acc_s + softmax,
-            "host_proj": disp + acc_c + cyc(proj / bw)}
+    span = {ph["label"]: e - s for ph, s, e in zip(manifest["phases"], front["phase_start_cycles"],
+                                                    front["phase_end_cycles"])}
+    workload = e2e.build_workload(config)
+    ctx = e2e.host_context(workload)
+    overlap = {kind: sum(span[label] for label in labels) for kind, labels in ctx["rd_labels"].items()}
+    comps = host_model.pud_host_components(dims, workload.layout, p, record["tck_ps"],
+                                           read_bytes=ctx["read_bytes"], overlap=overlap)
+    host = host_model.phase_cycles(comps)
+    acc_s, acc_c = (next(c["cycles"] for c in comps if c["component"] == name)
+                    for name in ("score_accumulation", "context_accumulation"))
     by_label = {ph["label"]: ph for ph in manifest["phases"]}
     for label, n in host.items():
         assert by_label[label]["host_cycles"] == n
@@ -154,7 +151,7 @@ def test_every_metric_recomputed_from_raw_outputs(result):
     assert en["dram_total"] == pytest.approx(record["totals_nj"]["total"], rel=REL)
     assert en["dram_total_upper"] == pytest.approx(record["totals_nj"]["total_upper"], rel=REL)
     d = {k: v["value"] for k, v in record["derived"].items()}
-    nbytes = qkv + proj
+    nbytes = host_model.analytical_bytes(comps, p)
     traffic = nbytes / 64 * (8 * d["E_RD"] + d["E_IO"]) + nbytes / 8192 * 8 * d["E"]
     assert en["host_traffic_dram_analytical"] == pytest.approx(traffic, rel=1e-6)
     e_host = (p["p_idle_w"] * T + (p["p_active_w"] - p["p_idle_w"]) * active * tck) / c_sys
@@ -224,7 +221,7 @@ def test_baselines_and_comparison(result):
     assert sim["latency"]["host_active_ns"] == pytest.approx(sim["latency"]["ns"])
     ours = {c["component"]: c["cycles"] for c in result["latency"]["host_components"]}
     theirs = {c["component"]: c["cycles"] for c in sim["latency"]["host_components"]}
-    assert ours["qkv_weights"] == theirs["qkv_weights"] and ours["projection_weights"] == theirs["projection_weights"]
+    assert ours["qkv"] == theirs["qkv"] and ours["proj"] == theirs["proj"] and ours["softmax"] == theirs["softmax"]
     kv = SIZES["n_inst"] * SIZES["L"] * 128
     assert sim["data_movement"]["rd_bytes"] == 2 * kv
     cmp = result["comparison"]
@@ -267,91 +264,22 @@ def test_cache_and_runner_csv(root, tmp_path, capsys):
     assert float(rows[0]["latency.ns"]) == pytest.approx(first["latency"]["ns"])
 
 
-# ---- calibrated host model, non-default compositions (H §10) ------------------------------
-def _cyc(ns, tck_ps):
-    return math.ceil(ns * 1000 / tck_ps - 1e-9)
-
-
-def _phase(result, label):
-    return next(p for p in result["phases"] if p["label"] == label)
-
-
-def _check_max(result, base_phases, components, rd, tck_ps):
-    """host_overlap = max: charged = max(0, C - tail - M) + tail with M the simulated RD cycles."""
-    by = {c["component"]: c for c in components}
-    for comp, labels in rd.items():
-        c = by[comp]
-        m = sum(_phase(base_phases, label)["cycles"] for label in labels)
-        assert c["overlap_ns"] == pytest.approx(m * tck_ps / 1000)
-        assert c["ns"] == pytest.approx(max(0.0, c["compute_ns"] - c["tail_ns"] - c["overlap_ns"]) + c["tail_ns"])
-        assert c["ns"] <= c["compute_ns"] + 1e-9
-        assert c["cycles"] == _cyc(c["ns"], tck_ps)
-
-
-def test_max_overlap_end_to_end(root):
-    config = _config(1, host=dict(host_overlap="max"))
-    res = e2e.compose(config, root)
+# ---- AttAcc layer cost with a simulated memory term (H §5) ---------------------------------
+def test_accumulation_charges_max_of_compute_and_memory(root):
+    res = e2e.compose(_config(1), root)
     tck = res["latency"]["tck_ps"]
-    G = SIZES["G"]
-    rd = {"score_accumulation": [f"rd_score_ps_{g}" for g in range(G)],
-          "context_accumulation": [f"rd_context_ps_{g}" for g in range(G)]}
-    _check_max(res, res, res["latency"]["host_components"], rd, tck)
-    by = {c["component"]: c for c in res["latency"]["host_components"]}
-    assert by["score_accumulation"]["ns"] == pytest.approx(by["score_accumulation"]["tail_ns"])  # fully hidden
-    summed = e2e.compose(_config(1), root)
-    assert res["latency"]["breakdown_cycles"]["host_accumulation"] < summed["latency"]["breakdown_cycles"][
-        "host_accumulation"]
-    for label in ("host_qkv",):
-        assert _phase(res, label)["cycles"] == _phase(summed, label)["cycles"]
-    base = res["baselines"]["simulated"]
-    _check_max(base, base, base["latency"]["host_components"], {"score_mac": ["rd_k"], "context_mac": ["rd_v"]},
-               tck)
-
-
-def test_max_overlap_exposed_compute_converges(root):
-    # A very slow host (1e-4 x the calibrated rates): C >> M, so the excess is charged after the RD phases
-    # and the composer needs more than one pass.
-    config = _config(1, host=dict(host_overlap="max", host_rate_scale=1e-4))
-    res = e2e.compose(config, root, baseline_mode="none")
-    assert res["simulation"]["passes"] >= 2
-    tck = res["latency"]["tck_ps"]
-    G = SIZES["G"]
-    rd = {"score_accumulation": [f"rd_score_ps_{g}" for g in range(G)],
-          "context_accumulation": [f"rd_context_ps_{g}" for g in range(G)]}
-    _check_max(res, res, res["latency"]["host_components"], rd, tck)
-    by = {c["component"]: c for c in res["latency"]["host_components"]}
-    assert by["score_accumulation"]["ns"] > by["score_accumulation"]["tail_ns"]
-    summed = e2e.compose(_config(1, host=dict(host_rate_scale=1e-4)), root, baseline_mode="none")
-    hidden = (by["score_accumulation"]["hidden_ns"] + by["context_accumulation"]["hidden_ns"])
-    # Equal up to refresh alignment: a shorter host_softmax moves the later phases against the refresh grid.
-    assert summed["latency"]["ns"] - res["latency"]["ns"] == pytest.approx(hidden, rel=0.1)
-
-
-def test_cpu_transposition_end_to_end(root):
-    res = e2e.compose(_config(1, host=dict(transposition="cpu_v2h")), root, baseline_mode="none")
+    span = {ph["label"]: ph["cycles"] for ph in res["phases"]}
     p = res["config"]["host"]
-    tck = res["latency"]["tck_ps"]
-    disp = _cyc(p["host_dispatch_ns"], tck)
-    active = 0
-    for ph in res["phases"]:
-        if ph["label"].startswith("transpose_rd_"):
-            assert ph["cycles"] == disp + _cyc(ph["bytes"] * p["c_sys"] / p["rate_transpose_v2h"], tck)
-        elif ph["kind"] == "transpose":
-            assert ph["cycles"] == 0  # H -> V not measured: stays ideal
-        if ph["kind"] in ("host", "wr", "rd", "transpose"):
-            active += ph["cycles"]
-    assert res["latency"]["breakdown_cycles"]["transpose"] > 0
-    assert res["latency"]["host_active_ns"] == pytest.approx(active * tck / 1000)
-
-
-def test_legacy_parameters_end_to_end(root):
-    from tools.pud_du_generator import host_model
-    res = e2e.compose(_config(1, host=host_model.legacy_overrides("fp8-e4m3")), root)
-    p = res["config"]["host"]
-    tck = res["latency"]["tck_ps"]
-    adds = res["manifest"]["host_adds"]
-    assert res["host_cycles"]["host_softmax"] == _cyc(adds["score"] * 8 / 1024, tck)
+    for c in res["latency"]["host_components"]:
+        if c["component"] in ("score_accumulation", "context_accumulation"):
+            kind = c["component"].split("_")[0]
+            t_sim = sum(span[f"rd_{kind}_ps_{g}"] for g in range(SIZES["G"])) * tck / 1000
+            rest = host_model.socket_memory_ns(c["off_bytes"] - c["simulated_bytes"], p)
+            assert c["ns"] == pytest.approx(max(c["compute_ns"] - t_sim, rest))
     base = res["baselines"]["simulated"]
-    assert all(c["cycles"] == 0 for c in base["latency"]["host_components"]
-               if c["kind"] in ("accumulation", "elementwise", "dispatch"))
-    assert p["host_dispatch_ns"] == 0 and p["baseline_compute"] == "none"
+    bspan = {ph["label"]: ph["cycles"] for ph in base["phases"]}
+    for c in base["latency"]["host_components"]:
+        if c["component"] in ("score_mac", "context_mac"):
+            t_sim = bspan["rd_k" if c["component"] == "score_mac" else "rd_v"] * tck / 1000
+            rest = host_model.socket_memory_ns(c["off_bytes"] - c["simulated_bytes"], p)
+            assert c["ns"] == pytest.approx(max(c["compute_ns"] - t_sim, rest))

@@ -17,7 +17,6 @@ import csv
 import hashlib
 import io
 import json
-import math
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,13 +35,14 @@ from .workload import DuWorkload
 
 RESULT_SCHEMA = "pud-e2e-result"
 RESULT_SCHEMA_VERSION = 1
-MODEL_VERSION = "phase5-4"   # bump when a change alters cached results (phase5-1: fair v3 burst admission;
+MODEL_VERSION = "attacc-1"   # bump when a change alters cached results (phase5-1: fair v3 burst admission;
                              # phase5-2: PuDEnergy n_energy_fraction default 0.504 -> 0.88;
                              # phase5-3: calibrated host model, H §10 "Host-compute calibration";
-                             # phase5-4: host rates refitted at the headline size (768-3,072 instances))
+                             # phase5-4: host rates refitted at the headline size (768-3,072 instances);
+                             # attacc-1: AttAcc-following host model, H §5)
 TRACE_WINDOW_CK_DEFAULT = 256  # [P] energy window trace for per-phase attribution
 BASELINES = ("none", "analytical", "simulated")
-MAX_OVERLAP_PASSES = 4  # host_overlap = "max": simulate until the injected HOST cycles are consistent
+MAX_OVERLAP_PASSES = 4  # simulate until the injected HOST cycles match the simulated RD durations (H §5)
 # Controller parameters a configuration may set (sensitivity only; W §5 seam).
 CONTROLLER_PARAMS = {"pud_salp_local_edge_penalty": 0}
 
@@ -120,8 +120,7 @@ def make_config(shape, fmt="fp8-e4m3", du=(4, 8), k=1, *, arith_variant="l0", op
         arith_variant=arith_variant,
         optimized_add=bool(optimized_add) if arith_variant != "l0" else False,
         transfer_granularity=transfer_granularity, refresh=bool(refresh),
-        host=host_model.stored_params(params), energy=dict(energy or {}), trace_window_ck=int(trace_window_ck),
-        **optional)
+        host=params, energy=dict(energy or {}), trace_window_ck=int(trace_window_ck), **optional)
 
 
 def _canonical(obj):
@@ -203,33 +202,15 @@ def prior_art_requests(workload):
     return counts
 
 
-# ---- host-model inputs from the phase plan (H §10 calibration) ------------------
-def _tail_fraction(chains):
-    """Fraction of a phase's charged bursts in the last record of every Bank chain."""
-    total = sum(r[-1] if isinstance(r, tuple) else r.count for recs in chains.values() for r in recs)
-    last = sum(recs[-1][-1] if isinstance(recs[-1], tuple) else recs[-1].count for recs in chains.values())
-    return last / total if total else 0.0
-
-
+# ---- host-model inputs from the phase plan (H §5) ---------------------------------
 def host_context(workload):
-    """Phase-plan inputs of the host model: RD labels per operand, tails, read-back transposes.
-
-    ``tails[kind]`` = fraction of the term's work in the last-arriving records:
-    the last record of every Bank chain of the final round's RD phase, times
-    ``1/G`` (one round of ``G``). ``transposes`` = {transpose label: bytes} of
-    the read-back (vertical -> horizontal) transposes.
-    """
-    lay = workload.layout
-    rd_labels, tails = {}, {}
+    """RD labels and partial-sum bytes (per channel) read by them, per operand kind."""
+    rd_labels, read_bytes = {}, {}
     for kind in ("score", "context"):
         phases = [p for p in workload.phases if p.kind == "rd" and p.label.startswith(f"rd_{kind}_ps_")]
         rd_labels[kind] = [p.label for p in phases]
-        tails[kind] = _tail_fraction(phases[-1].chains(lay)) / len(phases)
-    transposes = {p.label: p.bytes for p in workload.phases
-                  if p.kind == "transpose" and p.label.startswith("transpose_rd_")}
-    # The transpose phase before every WR and after every RD (transfer_dispatch = "on").
-    transfers = ["transpose_" + p.label for p in workload.phases if p.kind in ("wr", "rd")]
-    return dict(rd_labels=rd_labels, tails=tails, transposes=transposes, transfers=transfers)
+        read_bytes[kind] = sum(p.bytes for p in phases)
+    return dict(rd_labels=rd_labels, read_bytes=read_bytes)
 
 
 def _measured_overlap(labels_by_kind, phase_records, stats):
@@ -324,8 +305,8 @@ def candidates(config_template, d_values=(1, 2, 4, 8, 16, 32, 64, 128),
 def predict_candidates(config_template, cache_path):
     """Predictor estimate of every feasible ``(d,u)``, ascending (H §6a selection input).
 
-    Under ``host_overlap = "max"`` the overlapped RD durations are the
-    predictor's own transfer estimate ``bytes / (eta_mem * BW_peak)``.
+    The RD durations the host layers overlap are the predictor's own
+    transfer estimate ``bytes / (0.85 * BW_peak)``.
     """
     tck_ps, params = _tck_ps(), config_template["host"]
     out = []
@@ -336,8 +317,8 @@ def predict_candidates(config_template, cache_path):
                                   if p.label in labels) * 1000.0 / tck_ps
                         for kind, labels in ctx["rd_labels"].items()}
         components = host_model.pud_host_components(config_template["shape_dims"], workload.layout,
-                                                     params, tck_ps, overlap=predicted_rd, tails=ctx["tails"],
-                                                     transposes=ctx["transposes"], transfers=ctx["transfers"])
+                                                     params, tck_ps, overlap=predicted_rd,
+                                                     read_bytes=ctx["read_bytes"])
         pred = predict(workload, host_model.phase_cycles(components), params,
                        primitive_costs(workload, cache_path), tck_ps)
         out.append(dict(d=d, u=u, rows=workload.layout.row_budget["rows"],
@@ -417,11 +398,6 @@ class _BaselinePlan:
             chains.setdefault(bank, []).append((row, burst, count))
         return {bank: sorted(chains[bank]) for bank in sorted(chains)}
 
-    def tails(self):
-        """H §10 tails: fraction of the K (Score) / V (Context) stream in each chain's last record."""
-        return dict(score=_tail_fraction(self.chains(self.stream(0, self.kv_bytes))),
-                    context=_tail_fraction(self.chains(self.stream(self.v_base, self.kv_bytes))))
-
     def trace(self, phases):
         g = self.geometry
         text = io.StringIO()
@@ -442,9 +418,8 @@ class _BaselinePlan:
 
 def _baseline_components(config, params, tck_ps, plan, overlap):
     s = config["sizes"]
-    return host_model.baseline_host_components(
-        config["shape_dims"], s["L"], s["G"], s["n_inst"], params, tck_ps, fmt=config["format"],
-        overlap=overlap, tails=plan.tails())
+    return host_model.baseline_host_components(config["shape_dims"], s["L"], s["G"], s["n_inst"], params, tck_ps,
+                                               overlap=overlap)
 
 
 def _run_baseline_sim(config, out, plan, phases):
@@ -478,27 +453,23 @@ def _simulate_baseline(config, out):
     params, tck_ps = config["host"], _tck_ps()
     plan = _BaselinePlan(config)
     rd = dict(score=["rd_k"], context=["rd_v"])
-    # host_overlap = "max": first assume full overlap, then iterate on the simulated RD durations
-    # (an RD phase precedes the host phase it feeds, so each pass fixes one more host phase).
-    overlap = None if params["host_overlap"] == "sum" else dict(score=math.inf, context=math.inf)
-    components = _baseline_components(config, params, tck_ps, plan, overlap)
+    # H §5: the Score / Context layers' memory term includes the simulated rd_k / rd_v. Pass 1 assumes
+    # those hide the compute; each further pass uses the simulated durations (an RD phase precedes the
+    # host phase it feeds, so each pass fixes one more host phase).
+    components = _baseline_components(config, params, tck_ps, plan, None)
     for _ in range(MAX_OVERLAP_PASSES):
         injected = host_model.phase_cycles(components)
         records, stats = _run_baseline_sim(config, out, plan, plan.phases(injected))
-        if overlap is None:
-            break
         components = _baseline_components(config, params, tck_ps, plan, _measured_overlap(rd, records, stats))
         if host_model.phase_cycles(components) == injected:
             break
     else:
-        raise RuntimeError("host_overlap = 'max': baseline HOST cycles did not converge")
+        raise RuntimeError("baseline HOST cycles did not converge")
     stats, record, rows = _load_sim(out)
     flops = _flops(config)
-    nbytes = host_model.host_bytes(config["shape_dims"], params)["total"]
+    nbytes = host_model.analytical_bytes(components, params)
     m = metrics.step_metrics(records, stats, record, rows, components, flops, nbytes, params,
                              processor_only=True)
-    m["host_diagnostics"] = dict(c_hi_ns=host_model.c_hi_diagnostic(components, config["format"], params),
-                                 label="[M] C_hi diagnostic only, never composed")
     return dict(kind="simulated", directory=str(out), phases_plan=[p["label"] for p in records], **m)
 
 
@@ -582,8 +553,7 @@ def compose(config, root, *, baseline_mode="simulated", predictor=False, force=F
 
     def host(overlap):
         return host_model.pud_host_components(config["shape_dims"], workload.layout, params, tck_ps,
-                                              overlap=overlap, tails=ctx["tails"], transposes=ctx["transposes"],
-                                              transfers=ctx["transfers"])
+                                              overlap=overlap, read_bytes=ctx["read_bytes"])
 
     shape_arg = dict(config["shape_dims"], name=config["shape"])
 
@@ -593,12 +563,10 @@ def compose(config, root, *, baseline_mode="simulated", predictor=False, force=F
                               energy_params=_energy_params(config), controller_params=config.get("controller"))
         return result, json.loads((out / "sim" / "manifest.json").read_text())
 
-    # host_overlap = "max" (H §10): the accumulation terms overlap the RD phases that feed them. Pass 1
-    # assumes full overlap; each further pass uses the simulated RD durations. An RD phase precedes the
-    # host phase it feeds, so a pass leaves every earlier phase unchanged and the loop converges.
-    overlap = None if params["host_overlap"] == "sum" or host_cycles_override is not None \
-        else dict(score=math.inf, context=math.inf)
-    components = host(overlap)
+    # H §5: an accumulation layer's memory term includes the simulated RD phases that feed it. Pass 1
+    # assumes those hide the compute; each further pass uses the simulated RD durations. An RD phase
+    # precedes the host phase it feeds, so a pass leaves every earlier phase unchanged and the loop converges.
+    components = host(None)
     for passes in range(1, MAX_OVERLAP_PASSES + 1):
         if host_cycles_override is not None:
             components = [dict(c, cycles=0, ns=0.0) for c in components]
@@ -606,21 +574,22 @@ def compose(config, root, *, baseline_mode="simulated", predictor=False, force=F
         else:
             injected = host_model.phase_cycles(components)
         sim, manifest = simulate(injected)
-        if overlap is None:
+        if host_cycles_override is not None:
             break
         stats = json.loads((out / "sim" / "stats.json").read_text())
         components = host(_measured_overlap(ctx["rd_labels"], manifest["phases"], stats))
         if host_model.phase_cycles(components) == injected:
             break
     else:
-        raise RuntimeError("host_overlap = 'max': HOST cycles did not converge")
+        raise RuntimeError("HOST cycles did not converge")
     stats, record, rows = _load_sim(out / "sim")
     if not keep_trace:
         (out / "sim" / "trace.pud").unlink()
     flops = _flops(config)
-    nbytes = host_model.host_bytes(config["shape_dims"], params)
-    m = metrics.step_metrics(manifest["phases"], stats, record, rows, components, flops, nbytes["total"],
-                             params)
+    nbytes = dict(host_model.host_bytes(config["shape_dims"], params),
+                  analytical_total=host_model.analytical_bytes(components, params))
+    m = metrics.step_metrics(manifest["phases"], stats, record, rows, components, flops,
+                             nbytes["analytical_total"], params)
     pa = prior_art.prior_art_totals(prior_art_requests(workload))
     predicted = None
     if predictor:
@@ -640,15 +609,11 @@ def compose(config, root, *, baseline_mode="simulated", predictor=False, force=F
                           "transfer_bytes", "host_adds", "programs", "flops", "excluded_bytes",
                           "expected", "requests_by_type")}),
         assumptions=dict(host=host_model.assumption_table(params),
-                         host_c_hi_diagnostic=dict(values=host_model.C_HI_DIAGNOSTIC, unit="work/ns/socket",
-                                                   label="[M]", source=host_model.C_HI_SOURCE),
                          energy=_energy_assumptions(record),
                          trace_window_ck=dict(value=config["trace_window_ck"], label="[P]",
                                               source="per-phase energy/command attribution window"),
                          scale_down="H §1 conditions C1-C7 adopted as stated assumptions"),
         host_bytes=nbytes, host_cycles=injected, **m,
-        host_diagnostics=dict(c_hi_ns=host_model.c_hi_diagnostic(components, config["format"], params),
-                              label="[M] C_hi diagnostic only, never composed with simulated memory time"),
         predictor=predicted,
         prior_art=dict(total_nj=pa["total_nj"], energy_nj_by_type=pa["energy_nj_by_type"],
                        requests=pa["requests"], constants=pa["constants"],

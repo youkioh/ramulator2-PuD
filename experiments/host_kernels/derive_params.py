@@ -1,13 +1,14 @@
-"""Stage 2: derive the [M] host-model parameters from the stage-1 measurements.
+"""Analysis of the host-kernel measurements: fitted rates, peak and headline-size checks.
 
   python3 experiments/host_kernels/derive_params.py [data/summary.csv]
 
-Prints every measured value that ``tools/pud_du_generator/host_model.py``
-``HOST_DEFAULTS`` carries with label ``[M]``, how it is derived, and the
-residual of the composed cost ``dispatch + work / rate`` at every measured
-phase (decision H §10, "Host-compute calibration"). The unit test
-``test_measured_defaults_match_derivation`` checks that ``HOST_DEFAULTS``
-equals ``derive()`` rounded to three significant digits.
+Since MODEL_VERSION attacc-1 the e2e host model (``tools/pud_du_generator/
+host_model.py``) follows AttAcc's formulation and takes no input from these
+measurements (decision H §5). This script remains as the analysis of the
+stage-1 and headline-size measurements, a supporting check only: it shows
+that the host operations' measured in-cache compute is below their memory
+term (they are memory-bound), and it prints the rates the earlier calibrated
+models (phase5-3, phase5-4) used, how they were derived, and their residuals.
 
 Sources: ``data/summary.csv`` (unit ``main512_t32``, 128 instances per
 socket, 2026-11-24) and ``data/headline/summary.csv`` (unit ``head512_t32``,

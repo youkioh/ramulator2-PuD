@@ -28,7 +28,7 @@ from pathlib import Path
 import sys
 import traceback
 
-from tools.pud_du_generator import capacity, e2e, host_model
+from tools.pud_du_generator import capacity, e2e
 from tools.pud_du_generator.layout import DuLayout, LayoutError
 from tools.pud_du_generator.shapes import SHAPES
 
@@ -43,17 +43,6 @@ K_PAGE = (1, 2, 4, 8, 16)
 K_ALL = K_PAGE + (64,)  # 64 = ideal flag (k64-ideal)
 HEADLINE = "llama3.1-8b"
 CAP_SHAPES = ("gpt3-6.7b", "llama3.1-8b")
-# Best (d,u) per (shape, load, k) of the E4M3 L0 grids under the phase-5 assumed host model
-# (MODEL_VERSION phase5-1/2 CSVs): the "old model" side of the calibration-effect comparison.
-PHASE5_BEST = (
-    [(s, "F1", (1, 4), k) for s in SHAPE_NAMES for k in (1, 2, 4, 8, 64)]
-    + [(s, "F1", (1, 2), 16) for s in SHAPE_NAMES]
-    + [(s, load, du, k) for s in SHAPE_NAMES for load in ("F4",)
-       for du, k in (((1, 16), 1), ((2, 4), 2), ((2, 4), 4), ((2, 4), 8), ((2, 2), 16), ((1, 2), 64))]
-    + [(s, "F16", du, k) for s in SHAPE_NAMES
-       for du, k in (((1, 16), 1), ((2, 16), 2), ((4, 4), 4), ((4, 4), 8), ((4, 4), 16), ((2, 4), 64))])
-# Host-rate axis (x the calibrated rates; 0 = compute 0) of the GPT-3 GEMV at 256 instances.
-RATE_AXIS = (0, 0.25, 0.5, 1, 2, 4)
 
 
 def shape_for(name, load):
@@ -178,17 +167,6 @@ def series_definitions():
             for p in (2, 5, 10):
                 add(f"salp_penalty={p}", controller=dict(pud_salp_local_edge_penalty=p))
     s["sensitivity"] = sens
-    # Host compute rate x full grid (where host cost overtakes depends on it).
-    s["grid-rate-scale"] = [x for load in ("F1", "F4") for scale in (0.25, 4)
-                            for x in _tag(grid(HEADLINE, load, ks=K_PAGE, host=dict(host_rate_scale=scale)),
-                                          load=load, sensitivity=f"host_rate_scale={scale}")]
-    # Calibration effect: the phase-5 assumed host model (legacy parameters) at the phase-5 best points
-    # and at the calibrated best points (same simulator, same energy default).
-    legacy = host_model.legacy_overrides("fp8-e4m3")
-    pts = dict.fromkeys(PHASE5_BEST + CALIBRATED_BEST)
-    s["calibration-legacy"] = [(config(n, load, du=du, k=k, host=legacy), dict(load=load, sensitivity="phase5-host"))
-                               for n, load, du, k in pts]
-    # GPT-3 GEMV at 256 instances across the host-rate axis, both compositions (review R8/R9).
     # W §10a capacity-derived batch (r512 profile, Score/Context split, all layers resident):
     # every feasible (d,u) at B = B_max(shape, d, u), k <= 16. llama3.1-70b is analysed but not
     # simulated (its nominal weights alone exceed the 8 x 8 GiB system; results report §11).
@@ -211,57 +189,30 @@ def series_definitions():
         for k in (4, 8, 16):
             for pen in (2, 5, 10):
                 add(f"salp_penalty={pen}", (4, 4), k, controller=dict(pud_salp_local_edge_penalty=pen))
-        for du, k in (((1, 16), 1), ((4, 4), 4), ((4, 4), 8), ((4, 4), 16)):
-            add("transposition=cpu_v2h", du, k, host=dict(transposition="cpu_v2h"))
-            add("host_overlap=max", du, k, host=dict(host_overlap="max"))
-            # Host-side dispatch of the WR/RD transfer phases (uncharged by default, H §10).
-            add("transfer_dispatch=on", du, k, host=dict(transfer_dispatch="on"))
-            add("transfer_dispatch=on,host_overlap=max", du, k, host=dict(transfer_dispatch="on", host_overlap="max"))
         for du, k in (((1, 16), 1), ((4, 4), 16)):
-            for scale in (0, 0.25, 4):
-                for rule in ("sum", "max"):
-                    add(f"host_rate_scale={scale},host_overlap={rule}", du, k,
-                        host=dict(host_rate_scale=scale, host_overlap=rule))
+            for tag, host in capacity_hosts():
+                add(tag, du, k, host=host)
     s["cap-sens-r512"] = sens
-    s["gpt3-f16-axis"] = [(config("gpt3-6.7b", "F16", du=du, k=k,
-                                  host=dict(host_rate_scale=scale, host_overlap=rule)),
-                           dict(load="F16", sensitivity=f"host_rate_scale={scale},host_overlap={rule}"))
-                          for du, k in GPT3_F16_POINTS for scale in RATE_AXIS for rule in ("sum", "max")]
     return s
 
 
 # Sensitivity points: best (d,u) of the calibrated llama3.1-8b E4M3 grids (F1 k=1, 4; F4 k=1, 4).
 SENSITIVITY_POINTS = [("F1", (1, 4), 1), ("F1", (1, 4), 4), ("F4", (1, 16), 1), ("F4", (2, 4), 4)]
-# Best (d,u) per (shape, load, k) of the calibrated E4M3 L0 grids where it differs from PHASE5_BEST
-# (from the regenerated CSVs; every other best point is unchanged).
-CALIBRATED_BEST = ([(s, "F4", (2, 1), 64) for s in SHAPE_NAMES] + [(s, "F16", (4, 8), 2) for s in SHAPE_NAMES]
-                   + [(s, "F16", (4, 2), 64) for s in ("llama3.1-8b",)])
 # Published best points re-simulated on the 512-row geometry (fixed batch, before/after).
 FIXED_R512_POINTS = (("F1", (1, 4), 1), ("F1", (1, 4), 4), ("F4", (1, 16), 1), ("F4", (2, 4), 8),
                      ("F16", (1, 16), 1), ("F16", (4, 8), 2), ("F16", (4, 4), 4), ("F16", (4, 4), 16))
-# GPT-3 F16 points of the rate axis: the best (d,u) per k <= 16 of the calibrated grid.
-GPT3_F16_POINTS = (((1, 16), 1), ((4, 8), 2), ((4, 4), 4), ((4, 4), 8), ((4, 4), 16))
+
+
+def capacity_hosts():
+    """(tag, host overrides) of the host-model sensitivities: assumed host power and peak FLOPS (H §5, §8)."""
+    out = [(f"host_power={i}/{a}", dict(p_idle_w=i, p_active_w=a)) for i, a in ((25, 75), (100, 300))]
+    out += [(f"peak_tflops={x:g}", dict(peak_tflops=x)) for x in (6.144, 24.576)]  # 0.5x / 2x the default
+    return out
 
 
 def sensitivity_hosts():
-    """(tag, host overrides) of the host-model sensitivities (H §8, §10)."""
-    out = [(f"host_power={i}/{a}", dict(p_idle_w=i, p_active_w=a))
-           for i, a in ((25, 75), (100, 300), (50, 250))]
-    # TDP anchor: 210 W from a Supermicro CPU table, not verified on the AMD datasheet (methodology §3.1).
-    out.append(("host_power=50/210(TDP-unverified)", dict(p_idle_w=50, p_active_w=210)))
-    out += [(f"host_rate_scale={x}", dict(host_rate_scale=x)) for x in (0.25, 4, 0)]
-    out += [("host_dispatch_ns=2110(spin)", dict(host_dispatch_ns=host_model.DISPATCH_SPIN_NS)),
-            ("host_dispatch_ns=0", dict(host_dispatch_ns=0)),
-            ("compute=0,dispatch=0", dict(host_rate_scale=0, host_dispatch_ns=0)),
-            ("host_overlap=max", dict(host_overlap="max")),
-            ("host_overlap=max,host_rate_scale=0.25", dict(host_overlap="max", host_rate_scale=0.25)),
-            ("baseline_compute=none", dict(baseline_compute="none")),
-            ("baseline_compute=naive", dict(baseline_compute="naive")),
-            ("gemv_compute_bound=on", dict(gemv_compute_bound="on")),
-            ("transposition=cpu_v2h", dict(transposition="cpu_v2h")),
-            ("phase5-host", host_model.legacy_overrides("fp8-e4m3"))]
-    out += [(f"eta_mem={eta}", dict(eta_mem=eta)) for eta in (0.6, 1.0)]
-    return out
+    """(tag, host overrides) of the slides-batch sensitivities."""
+    return capacity_hosts()
 
 
 # ---- compact CSV row ---------------------------------------------------------------
@@ -419,9 +370,8 @@ def main(argv=None):
     defs = series_definitions()
     order = ("grid-e4m3-F1", "grid-e4m3-F4", "validate-scaling", "validate-refresh", "sensitivity",
              "grid-e4m3-l3ftz-F1", "grid-int8-F1", "grid-fp8-e5m2-F1", "grid-e4m3-L8192", "grid-e4m3-l3ftz-F4",
-             "grid-int8-F4", "order-row", "grid-rate-scale", "grid-e4m3-F16", "calibration-legacy",
-             "gpt3-f16-axis", "cap-e4m3-r512", "cap-proc", "fixed-r512", "cap-formats-r512",
-             "cap-sens-r512")
+             "grid-int8-F4", "order-row", "grid-e4m3-F16", "cap-e4m3-r512", "cap-proc", "fixed-r512",
+             "cap-formats-r512", "cap-sens-r512")
     names = sorted(list(defs) + list(BASELINE_SERIES), key=lambda n: order.index(n) if n in order else len(order)) \
         if args.series == ["all"] else args.series
     names = [n for n in names if n not in args.exclude]
