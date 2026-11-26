@@ -6,7 +6,8 @@ Exploratory; existing profiles are unchanged. Stages:
    OR are substituted by ``MAJ3(x, y, 0)`` / ``MAJ3(x, y, 1)`` (SIMDRAM Step 1,
    part 1); inverters are edge attributes. On construction only the majority
    axiom ``M(x, x, z) = x``, ``M(x, !x, z) = z`` and inverter propagation
-   ``!M(x, y, z) = M(!x, !y, !z)`` (as a canonical form) are applied.
+   ``!M(x, y, z) = M(!x, !y, !z)`` (as a canonical form with the fewest
+   inverted operands) are applied.
 2. ``rewrite`` replaces small cones by cut matching (cuts of at most three
    leaves, compared by truth table):
    - a cone computing a (possibly inverted) leaf, constant, AND or MAJ3 of
@@ -59,7 +60,11 @@ class Graph:
                 return c
             if b ^ 1 == c:
                 return a
-            if next(lit for lit in lits if lit > CONST1) & 1:   # !M(x,y,z) = M(!x,!y,!z)
+            # Inverter propagation !M(x,y,z) = M(!x,!y,!z), used as a canonical form
+            # with the fewest inverted operands (ties: the AND form, constant 0).
+            signals = [lit for lit in lits if lit > CONST1]
+            inverted = 2 * sum(lit & 1 for lit in signals)
+            if inverted > len(signals) or (inverted == len(signals) and CONST1 in lits):
                 return self.maj(*(lit ^ 1 for lit in lits)) ^ 1
         key = ("maj", lits)
         if key not in self._hash:
