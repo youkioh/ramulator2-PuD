@@ -1,12 +1,15 @@
-# Host-kernel measurement (stage 1: measurement only)
+# Host-kernel measurement
 
 Implements the protocol of
 [`2026-11-24-host-compute-measurement-methodology.md`](../../docs/pud/references/investigations/2026-11-24-host-compute-measurement-methodology.md)
 §4 as amended by its independent review §6.4 (R1–R7 binding; §6 wins where it
-disagrees with §4). Nothing here changes the simulator or its host model;
-wiring the numbers into `tools/pud_du_generator/host_model.py` is a later
-stage. Results, conditions and deviations: the report's final section
-"Measurement results (2026-11-24)" and `data/tables.md`.
+disagrees with §4). The measured values are wired into the e2e host model
+(`tools/pud_du_generator/host_model.py` `HOST_DEFAULTS`, label `[M]`) by
+`derive_params.py`, checked by a unit test (decision H §10 "Host-compute
+calibration"). Results, conditions and deviations: the report's section
+"Measurement results" (§7, 128 instances per socket, 2026-11-24; §7.6, the
+headline-size unit, 2026-11-26), `data/tables.md` and
+`data/headline/tables.md`.
 
 ## Reproduce
 
@@ -18,7 +21,17 @@ ramulator2-venv/bin/python experiments/host_kernels/check.py /tmp/c512
 experiments/host_kernels/probe.sh > experiments/host_kernels/data/machine_probe.txt
 python3 experiments/host_kernels/run.py --out experiments/host_kernels/data --launches 30
 python3 experiments/host_kernels/analyze.py experiments/host_kernels/data
+# headline-size unit (2026-11-26; its own data directory, same protocol and gate)
+python3 experiments/host_kernels/run.py --out experiments/host_kernels/data/headline --units head512_t32 --launches 30 --max-attempts 250
+python3 experiments/host_kernels/analyze.py experiments/host_kernels/data/headline
+python3 experiments/host_kernels/derive_params.py                   # [M] parameters, peak check, headline check
 ```
+
+The main data (`data/`) were taken with the binary of `data/build_info.txt`;
+the headline unit (`data/headline/`) with the binary of
+`data/headline/build_info.txt`. The two sources differ only in `hk.c`
+outside the kernels (the `--check` list gained `(4,4)`, and the C_lo window
+rule below); `disasm_summary.txt` of both builds is identical.
 
 `run.py` waits for a quiet machine (gate below) and resumes an interrupted
 data directory. `build/` is not committed; `build_info.txt` (compiler, flags,
@@ -60,7 +73,14 @@ source SHA-256) and `disasm_summary.txt` are copied to `data/`.
   buffers. If the phase input exceeds 96 MiB (llama3.1-8b/70b at `d = 1`, the
   transposition), each thread cycles its instances through a private 3 MiB
   window (fits L2 + its L3 share), marked `alias_*` in the data; outputs are
-  windowed the same way when they exceed 96 MiB.
+  windowed the same way when they exceed 96 MiB. *Headline unit (2026-11-26):*
+  the test is on input + output (> 96 MiB), and the output window has the
+  input window's period (the outputs of the instances of one input window),
+  so input + output stay <= ~3.4 MiB per thread. The first headline attempt
+  under the old rule left llama3.1-8b's 96 MiB of FP32 Score outputs fresh
+  beside 96 MiB of input windows (not cache-resident; INT8 Score 1.5x slower
+  than at 768 instances); it was stopped after 18 launches and its raw data
+  are kept in `data/headline/aborted-v0/` (not used).
 - **`C_hi` (R2).** Operands cold: each repetition uses the next copy of the phase
   input from a rotating pool of ≥ 1 GiB (≥ 8× the 128 MiB L3; ≥ 2 copies) and
   the next output buffer from a ≥ 512 MiB pool, so inputs come from this
@@ -158,4 +178,18 @@ kernel.
 | `base_score` / `base_context` rate (MACs/ns per socket) | `baseline_compute = none` (0) | new measured mode with its own rate |
 | `noop` (dispatch + barrier) | none | per-phase constant overhead, not in the model |
 | `transpose_v2h` rate (B/ns per socket) | transposition ideal (`[U]`, 0 s) | sensitivity only |
-| `C_lo` / `C_hi` | — | `C_lo + M` (strict phases) and `max(C_hi, M)` per review R2 |
+| `C_lo` / `C_hi` | — | `C_lo` composed (`sum`: after the RD phase; `max`: overlapping it); `C_hi` diagnostic only, never composed (this machine's DRAM is close to the simulated bandwidth, report §7.5) |
+
+## Headline-size unit (`head512_t32`, 2026-11-26)
+
+`run.py` `set_headline`: the capacity-derived best point `(4,4)` at
+`B*H_kv` = 3,072 instances per socket (gpt3-6.7b `B = 96` x 32 KV heads,
+llama3.1-8b `B = 384` x 8), plus 128 and 768 instances; softmax and the
+processor-only dot products also at 2,048 (`k = 1` best point `B = 64` /
+256); `phase_softmax` at 128 / 3,072; `(4,4)` L2-block peaks; `noop`.
+Formats E4M3, INT8 (all sizes) and E5M2 (128 / 3,072 accumulation, 3,072
+others). `(1,16)` (the `k = 1` best point) cannot be measured: the FP8 fold
+kernel supports `u <= 8`. Same protocol, gate (0.75) and statistic as the
+main unit; above 128 instances `C_lo` uses the per-thread windows and `C_hi`
+the streaming-run convention (cold rotating input pool, outputs in a 256 KiB
+per-thread window).

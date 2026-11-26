@@ -1,0 +1,154 @@
+# machine probe 2026-11-26T21:24:44+00:00
+## uname
+Linux 4c3e9ebe8f8b 5.15.0-186-generic #196-Ubuntu SMP Sat Jun 20 16:09:34 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+## lscpu
+Architecture:                            x86_64
+CPU op-mode(s):                          32-bit, 64-bit
+Address sizes:                           52 bits physical, 57 bits virtual
+Byte Order:                              Little Endian
+CPU(s):                                  64
+On-line CPU(s) list:                     0-63
+Vendor ID:                               AuthenticAMD
+Model name:                              AMD EPYC 9335 32-Core Processor
+CPU family:                              26
+Model:                                   2
+Thread(s) per core:                      2
+Core(s) per socket:                      32
+Socket(s):                               1
+Stepping:                                1
+Frequency boost:                         enabled
+CPU(s) scaling MHz:                      34%
+CPU max MHz:                             4420.8979
+CPU min MHz:                             1500.0000
+BogoMIPS:                                5999.99
+Flags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx mmxext fxsr_opt pdpe1gb rdtscp lm constant_tsc rep_good nopl nonstop_tsc cpuid extd_apicid aperfmperf rapl pni pclmulqdq monitor ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand lahf_lm cmp_legacy svm extapic cr8_legacy abm sse4a misalignsse 3dnowprefetch osvw ibs skinit wdt tce topoext perfctr_core perfctr_nb bpext perfctr_llc mwaitx cpb cat_l3 cdp_l3 invpcid_single hw_pstate ssbd mba ibrs ibpb stibp ibrs_enhanced vmmcall fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid cqm rdt_a avx512f avx512dq rdseed adx smap avx512ifma clflushopt clwb avx512cd sha_ni avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves cqm_llc cqm_occup_llc cqm_mbm_total cqm_mbm_local avx_vnni avx512_bf16 clzero irperf xsaveerptr rdpru wbnoinvd amd_ppin cppc arat npt lbrv svm_lock nrip_save tsc_scale vmcb_clean flushbyasid decodeassists pausefilter pfthreshold avic v_vmsave_vmload vgif v_spec_ctrl avx512vbmi umip pku ospke avx512_vbmi2 gfni vaes vpclmulqdq avx512_vnni avx512_bitalg avx512_vpopcntdq la57 rdpid bus_lock_detect movdiri movdir64b overflow_recov succor smca fsrm avx512_vp2intersect flush_l1d
+Virtualization:                          AMD-V
+L1d cache:                               1.5 MiB (32 instances)
+L1i cache:                               1 MiB (32 instances)
+L2 cache:                                32 MiB (32 instances)
+L3 cache:                                128 MiB (4 instances)
+NUMA node(s):                            1
+NUMA node0 CPU(s):                       0-63
+Vulnerability Gather data sampling:      Not affected
+Vulnerability Indirect target selection: Not affected
+Vulnerability Itlb multihit:             Not affected
+Vulnerability L1tf:                      Not affected
+Vulnerability Mds:                       Not affected
+Vulnerability Meltdown:                  Not affected
+Vulnerability Mmio stale data:           Not affected
+Vulnerability Reg file data sampling:    Not affected
+Vulnerability Retbleed:                  Not affected
+Vulnerability Spec rstack overflow:      Not affected
+Vulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl and seccomp
+Vulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization
+Vulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; STIBP always-on; PBRSB-eIBRS Not affected; BHI Not affected
+Vulnerability Srbds:                     Not affected
+Vulnerability Tsa:                       Not affected
+Vulnerability Tsx async abort:           Not affected
+Vulnerability Vmscape:                   Not affected
+## topology (cpu: thread_siblings_list / core_id / L3 shared_cpu_list)
+cpu0 0,32 core=0 l3=0-7,32-39
+cpu1 1,33 core=1 l3=0-7,32-39
+cpu2 2,34 core=2 l3=0-7,32-39
+cpu3 3,35 core=3 l3=0-7,32-39
+cpu4 4,36 core=4 l3=0-7,32-39
+cpu5 5,37 core=5 l3=0-7,32-39
+cpu6 6,38 core=6 l3=0-7,32-39
+cpu7 7,39 core=7 l3=0-7,32-39
+cpu8 8,40 core=16 l3=8-15,40-47
+cpu9 9,41 core=17 l3=8-15,40-47
+cpu10 10,42 core=18 l3=8-15,40-47
+cpu11 11,43 core=19 l3=8-15,40-47
+cpu12 12,44 core=20 l3=8-15,40-47
+cpu13 13,45 core=21 l3=8-15,40-47
+cpu14 14,46 core=22 l3=8-15,40-47
+cpu15 15,47 core=23 l3=8-15,40-47
+cpu16 16,48 core=24 l3=16-23,48-55
+cpu17 17,49 core=25 l3=16-23,48-55
+cpu18 18,50 core=26 l3=16-23,48-55
+cpu19 19,51 core=27 l3=16-23,48-55
+cpu20 20,52 core=28 l3=16-23,48-55
+cpu21 21,53 core=29 l3=16-23,48-55
+cpu22 22,54 core=30 l3=16-23,48-55
+cpu23 23,55 core=31 l3=16-23,48-55
+cpu24 24,56 core=8 l3=24-31,56-63
+cpu25 25,57 core=9 l3=24-31,56-63
+cpu26 26,58 core=10 l3=24-31,56-63
+cpu27 27,59 core=11 l3=24-31,56-63
+cpu28 28,60 core=12 l3=24-31,56-63
+cpu29 29,61 core=13 l3=24-31,56-63
+cpu30 30,62 core=14 l3=24-31,56-63
+cpu31 31,63 core=15 l3=24-31,56-63
+cpu32 0,32 core=0 l3=0-7,32-39
+cpu33 1,33 core=1 l3=0-7,32-39
+cpu34 2,34 core=2 l3=0-7,32-39
+cpu35 3,35 core=3 l3=0-7,32-39
+cpu36 4,36 core=4 l3=0-7,32-39
+cpu37 5,37 core=5 l3=0-7,32-39
+cpu38 6,38 core=6 l3=0-7,32-39
+cpu39 7,39 core=7 l3=0-7,32-39
+cpu40 8,40 core=16 l3=8-15,40-47
+cpu41 9,41 core=17 l3=8-15,40-47
+cpu42 10,42 core=18 l3=8-15,40-47
+cpu43 11,43 core=19 l3=8-15,40-47
+cpu44 12,44 core=20 l3=8-15,40-47
+cpu45 13,45 core=21 l3=8-15,40-47
+cpu46 14,46 core=22 l3=8-15,40-47
+cpu47 15,47 core=23 l3=8-15,40-47
+cpu48 16,48 core=24 l3=16-23,48-55
+cpu49 17,49 core=25 l3=16-23,48-55
+cpu50 18,50 core=26 l3=16-23,48-55
+cpu51 19,51 core=27 l3=16-23,48-55
+cpu52 20,52 core=28 l3=16-23,48-55
+cpu53 21,53 core=29 l3=16-23,48-55
+cpu54 22,54 core=30 l3=16-23,48-55
+cpu55 23,55 core=31 l3=16-23,48-55
+cpu56 24,56 core=8 l3=24-31,56-63
+cpu57 25,57 core=9 l3=24-31,56-63
+cpu58 26,58 core=10 l3=24-31,56-63
+cpu59 27,59 core=11 l3=24-31,56-63
+cpu60 28,60 core=12 l3=24-31,56-63
+cpu61 29,61 core=13 l3=24-31,56-63
+cpu62 30,62 core=14 l3=24-31,56-63
+cpu63 31,63 core=15 l3=24-31,56-63
+## cpufreq (cpu0)
+scaling_driver: acpi-cpufreq
+scaling_governor: ondemand
+scaling_min_freq: 1500000
+scaling_max_freq: 3000000
+cpuinfo_max_freq: 4420898
+bios_limit: 3000000
+scaling_available_frequencies: 3000000 2200000 1500000 
+boost: 1
+## THP
+always [madvise] never
+always defer defer+madvise [madvise] never
+## memory
+               total        used        free      shared  buff/cache   available
+Mem:             251          24         186           0          43         226
+Swap:              7           7           0
+MemTotal:       263499492 kB
+HugePages_Total:       0
+Hugepagesize:       2048 kB
+## NUMA
+/sys/devices/system/node/node0
+## cgroup
+0::/
+max 100000
+0-63
+## counters / energy
+perf_event_paranoid: 4
+dtpm
+/dev/cpu absent
+## capabilities
+CapEff:	0000000000000000
+CapBnd:	00000000a80c25fb
+## hypervisor flag
+0
+## toolchain
+gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+Ubuntu clang version 18.1.3 (1ubuntu1)
+GNU objdump (GNU Binutils for Ubuntu) 2.42
+## loadavg
+17.95 13.80 11.32 2/23065 770331
+## not observable from this container: BIOS power/cTDP/turbo/C-state settings, DIMM population, memory speed

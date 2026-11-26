@@ -442,9 +442,9 @@ typedef struct {
     const cfg_t *c;
     uint8_t *in;  /* this repetition's input replica */
     uint8_t *out; /* this repetition's output replica */
-    int alias;    /* lo: per-thread window reuse (phase input > LO_CAP) */
+    int alias;    /* lo: per-thread window reuse (phase input + output > LO_CAP) */
     size_t win;   /* window bytes (multiple of in_inst) */
-    int alias_o;  /* same for outputs (phase output > LO_CAP) */
+    int alias_o;  /* same for outputs */
     size_t win_o;
     const uint8_t *aux;  /* Q (score) or S (context) per instance, hot */
     const float *sscale; /* per (instance, query) S row scale */
@@ -763,18 +763,23 @@ static size_t hi_reps_out(const cfg_t *c) {
     size_t r = (512 * MiB + p - 1) / p;
     return r < 2 ? 2 : r;
 }
+/* lo: the phase does not fit in cache (input + output > LO_CAP; rule of 2026-11-26 -- before it, input
+ * and output were tested separately, which left e.g. a 96 MiB input window plus 96 MiB of fresh outputs) */
+static int lo_big(const cfg_t *c) {
+    return c->var == V_LO && c->kn != KN_READBW && phase_in(c) + phase_out(c) > LO_CAP;
+}
 static size_t need_in(const cfg_t *c) {
     if (c->kn == KN_READBW) return phase_in(c);
     if (c->var == V_PEAK) return round_up((size_t)P.T * c->in_inst, 4096);
     if (c->var == V_HI) return hi_reps_in(c) * phase_in(c);
-    if (phase_in(c) > LO_CAP) return (size_t)P.T * round_up(LO_WIN + c->in_inst, 4096);
+    if (lo_big(c)) return (size_t)P.T * round_up(LO_WIN + c->in_inst, 4096);
     return phase_in(c);
 }
 static size_t need_out(const cfg_t *c) {
     if (c->var == V_PEAK) return round_up((size_t)P.T * c->out_inst, 4096);
     if (c->var == V_HI && c->ninst > 128) return (size_t)P.T * round_up(LO_WIN + c->out_inst, 4096); /* streaming run */
     if (c->var == V_HI) return hi_reps_out(c) * phase_out(c);
-    if (phase_out(c) > LO_CAP) return (size_t)P.T * round_up(LO_WIN + c->out_inst, 4096);
+    if (lo_big(c)) return (size_t)P.T * round_up(LO_WIN + c->out_inst, 4096);
     return phase_out(c);
 }
 
@@ -837,17 +842,19 @@ static void bench(cfg_t *cs, int n, FILE *out, int launch, const char *build) {
         size_t pin_ = phase_in(c), pout = phase_out(c);
         size_t R = c->var == V_HI && c->kn != KN_READBW ? hi_reps_in(c) : 1;
         size_t Ro = c->var == V_HI && c->ninst <= 128 ? hi_reps_out(c) : 1;
-        if (c->var == V_LO && pin_ > LO_CAP && c->kn != KN_READBW) {
+        if (lo_big(c)) {
             j->alias = 1;
             j->win = (LO_WIN / c->in_inst) * c->in_inst;
             if (j->win < c->in_inst) j->win = c->in_inst;
         }
-        /* lo with a large output, and the long streaming runs (ninst > 128): outputs reuse a per-thread
-         * window (3 MiB for lo; 256 KiB, L2-resident, for the streaming runs: the scores of one instance are
-         * consumed by the next kernel while hot), so only the K/V input stream is cold */
-        if ((c->var == V_LO && pout > LO_CAP) || (c->var == V_HI && c->ninst > 128)) {
+        /* lo phases that do not fit, and the long streaming runs (ninst > 128): outputs reuse a per-thread
+         * window. lo: the outputs of the instances of one input window (same period, so input + output
+         * windows stay <= ~3.4 MiB per thread, inside L2 + the thread's L3 share); streaming: 256 KiB,
+         * L2-resident (the scores of one instance are consumed by the next kernel while hot), so only the
+         * K/V input stream is cold */
+        if (lo_big(c) || (c->var == V_HI && c->ninst > 128)) {
             j->alias_o = 1;
-            j->win_o = ((c->var == V_HI ? 256 * KiB : LO_WIN) / c->out_inst) * c->out_inst; /* streaming: L2 */
+            j->win_o = c->var == V_HI ? (256 * KiB / c->out_inst) * c->out_inst : (j->win / c->in_inst) * c->out_inst;
             if (j->win_o < c->out_inst) j->win_o = c->out_inst;
         }
         /* peak / instruction probes: calibrate iterations to ~2 ms per dispatch */
@@ -932,9 +939,11 @@ static void check(const char *dir) {
     for (int fmt = 0; fmt < 3; fmt++) {
         for (int si = 0; si < 3; si++) {
             const int G = shape_G(shapes[si]);
-            const int du[3][2] = {{1, 4}, {4, 8}, {8, 4}};
+            /* (4,4): the capacity-derived headline point (headline unit, 2026-11-26). The FP8 fold
+             * supports u <= 8 only, so (1,16) is not a kernel configuration. */
+            const int du[4][2] = {{1, 4}, {4, 8}, {8, 4}, {4, 4}};
             for (int kn = KN_ACC_SCORE; kn <= KN_TRANSPOSE; kn++) {
-                int ndu = (kn == KN_ACC_SCORE || kn == KN_ACC_CONTEXT) ? 3 : 1;
+                int ndu = (kn == KN_ACC_SCORE || kn == KN_ACC_CONTEXT || kn == KN_PHASE_SOFTMAX) ? 4 : 1;
                 if (kn == KN_TRANSPOSE && fmt != F_E4M3) continue;
                 for (int q = 0; q < ndu; q++) {
                     cfg_t c;

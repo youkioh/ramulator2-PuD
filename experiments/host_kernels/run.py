@@ -104,8 +104,44 @@ def set_subset(reps=50, warm=10, fmts=FMTS):
     return c
 
 
+HEAD_SHAPES = ("gpt3-6.7b", "llama3.1-8b")
+
+
+def set_headline():
+    """Headline-size unit (2026-11-26, results report §11): the capacity-derived best point (4,4)
+    at B*H_kv = 3,072 instances per socket (gpt3-6.7b B = 96 x 32 heads, llama3.1-8b B = 384 x 8;
+    mult 24), plus 128 (mult 1) and 768 (mult 6) instances for a size fit, and the processor-only
+    dot products and softmax also at 2,048 (mult 16: the k = 1 best point's B = 64 / 256).
+    Same protocol as the main unit (R1-R7). At mult > 1 the phase inputs exceed 96 MiB, so C_lo
+    uses the existing per-thread 3 MiB window convention (alias_*), and C_hi uses the existing
+    streaming-run convention (cold rotating input pool, outputs in a 256 KiB per-thread window).
+    (1,16) is not measured: the FP8 fold supports u <= 8."""
+    c = []
+    c.append(cfg("noop", "int8", "none", 1, 1, "lo", "sleep", reps=200, warm=20))
+    c.append(cfg("noop", "int8", "none", 1, 1, "lo", "spin", reps=200, warm=20))
+    for s in HEAD_SHAPES:
+        for v in ("lo", "hi"):
+            for k in ("acc_score", "acc_context"):
+                for f, mults in (("e4m3", (1, 6, 24)), ("int8", (1, 6, 24)), ("e5m2", (1, 24))):
+                    for m in mults:
+                        c.append(cfg(k, f, s, 4, 4, v, mult=m))
+            for f, mults in (("e4m3", (1, 6, 16, 24)), ("int8", (1, 6, 16, 24)), ("e5m2", (24,))):
+                for m in mults:
+                    c.append(cfg("softmax", f, s, 1, 4, v, mult=m))
+                    for k in ("base_score", "base_context"):
+                        c.append(cfg(k, f, s, 1, 4, v, mult=m))
+            for f in ("e4m3", "int8"):
+                for m in (1, 24):
+                    c.append(cfg("phase_softmax", f, s, 4, 4, v, mult=m))
+    for k in ("acc_score", "acc_context"):
+        for f in FMTS:
+            c.append(cfg(k, f, "llama3.1-8b", 4, 4, "peak", reps=30, warm=3))
+    return c
+
+
 UNITS = {
     # name: (config list, binary, cpus)
+    "head512_t32": (set_headline, "hk512", "0-31"),
     "main512_t32": (set_main, "hk512", "0-31"),
     "w256_t32": (set_subset, "hk256", "0-31"),
     "sub512_t8": (lambda: set_subset(reps=30, warm=5), "hk512", "0-7"),

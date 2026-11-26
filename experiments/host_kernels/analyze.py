@@ -76,7 +76,8 @@ def main(d):
             continue
         key = (unit_of[r["launch"]], r["id"])
         g = groups.setdefault(key, {})
-        g.setdefault(r["launch"], []).append((float(r["ns"]), float(r["ghz_med"]), float(r["ghz_min"])))
+        g.setdefault(r["launch"], []).append((float(r["ns"]), float(r["ghz_med"]), float(r["ghz_min"]),
+                                              float(r["work"])))
         meta[key] = r
     rows = []
     for key, per in sorted(groups.items()):
@@ -86,13 +87,23 @@ def main(d):
         med = st.median(meds)
         lo, hi = boot_ci(meds)
         work = float(r["work"])
+        rate, rate_lo, rate_hi = work / med, work / hi, work / lo
+        works = {x[3] for v in per.values() for x in v}
+        if len(works) > 1:
+            # Peaks and instruction probes calibrate their iterations per launch, so the work differs between
+            # launches: the rate is the median of the per-launch rates (fix of 2026-11-26; before it, the last
+            # launch's work was divided by the median time of all launches).
+            rates = [v[0][3] / st.median(x[0] for x in v) for v in per.values()]
+            rate = st.median(rates)
+            rate_lo, rate_hi = boot_ci(rates)
+            work = rate * med
         ib = in_bytes(r)
         rows.append(dict(unit=key[0], id=key[1], kernel=r["kernel"], fmt=r["fmt"], shape=r["shape"],
                          variant=r["variant"], d=r["d"], u=r["u"], mode=r["mode"], layout=r["layout"],
                          threads=r["threads"], build=r["build"], ninst=r["ninst"], launches=len(meds),
                          samples=len(allns), median_ns=med, ci_lo_ns=lo, ci_hi_ns=hi, min_ns=min(allns),
                          p95_ns=pct(allns, 0.95), max_ns=max(allns), work=work, unit_work=r["unit"],
-                         rate_per_ns=work / med, rate_ci_lo=work / hi, rate_ci_hi=work / lo,
+                         rate_per_ns=rate, rate_ci_lo=rate_lo, rate_ci_hi=rate_hi,
                          in_bytes=ib if ib else "", in_gbps=(ib / med) if ib else "",
                          ghz_med=st.median(x[1] for v in per.values() for x in v),
                          ghz_p5_min=pct([x[2] for v in per.values() for x in v], 0.05)))
@@ -102,7 +113,50 @@ def main(d):
         w.writeheader()
         w.writerows(rows)
     print(f"wrote {out} ({len(rows)} rows)")
-    write_tables(d, rows)
+    if {r["unit"] for r in rows} == {"head512_t32"}:
+        write_headline_tables(d, rows)
+    else:
+        write_tables(d, rows)
+
+
+def write_headline_tables(d, rows):
+    """Tables of the headline-size unit (data/headline/, run.py set_headline)."""
+    L_ = []
+    p = L_.append
+    p("### Headline-size unit (32 threads, 512-bit): phase time per socket vs instances\n")
+    p("Times in us, median of per-launch medians [bootstrap 95% CI]; rate = work / time per socket. `lo` = "
+      "operands cache-resident (per-thread 3 MiB input windows when the phase input exceeds 96 MiB, marked *); "
+      "`hi` = cold inputs (rotating >= 1 GiB pool; above 128 instances outputs in a 256 KiB per-thread window).\n")
+    for r in rows:
+        if r["kernel"] == "noop":
+            p(f"Empty dispatch + barrier ({r['mode']}): {fmt_us(r['median_ns'])} us "
+              f"[{fmt_us(r['ci_lo_ns'])}, {fmt_us(r['ci_hi_ns'])}], p95 {fmt_us(r['p95_ns'])}.\n")
+    p("| kernel | fmt | shape | (d,u) | instances | work (M) | C_lo us [CI] | C_lo rate | C_hi us [CI] | C_hi rate |"
+      " GHz lo/hi |")
+    p("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+    by = {}
+    for r in rows:
+        if r["variant"] in ("lo", "hi") and r["kernel"] != "noop":
+            by.setdefault((r["kernel"], r["fmt"], r["shape"], r["d"], r["u"], int(r["ninst"])), {})[r["variant"]] = r
+    order = ("acc_score", "acc_context", "softmax", "phase_softmax", "base_score", "base_context")
+    for key in sorted(by, key=lambda k: (order.index(k[0]), k[1], k[2], k[5])):
+        lo, hi = by[key].get("lo"), by[key].get("hi")
+        if not lo or not hi:
+            continue
+        star = "*" if lo["layout"] != "fresh" else ""
+        p(f"| {key[0]} | {key[1]} | {key[2]} | ({key[3]},{key[4]}) | {key[5]} | {lo['work'] / 1e6:.1f} | "
+          f"{fmt_us(lo['median_ns'])}{star} [{fmt_us(lo['ci_lo_ns'])}, {fmt_us(lo['ci_hi_ns'])}] | "
+          f"{lo['rate_per_ns']:.0f} | {fmt_us(hi['median_ns'])} [{fmt_us(hi['ci_lo_ns'])}, {fmt_us(hi['ci_hi_ns'])}] | "
+          f"{hi['rate_per_ns']:.0f} | {lo['ghz_med']:.2f}/{hi['ghz_med']:.2f} |")
+    p("\n### Repeated L2-resident block peaks at (4,4) (llama3.1-8b block, one dispatch per >= 2 ms)\n")
+    p("| kernel | fmt | adds/ns per socket | GHz |")
+    p("| --- | --- | --- | --- |")
+    for r in rows:
+        if r["variant"] == "peak":
+            p(f"| {r['kernel']} | {r['fmt']} | {r['rate_per_ns']:.0f} | {r['ghz_med']:.2f} |")
+    path = os.path.join(d, "tables.md")
+    open(path, "w").write("\n".join(L_) + "\n")
+    print(f"wrote {path}")
 
 
 def fmt_us(ns):

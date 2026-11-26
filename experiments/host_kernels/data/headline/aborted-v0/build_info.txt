@@ -1,0 +1,8 @@
+date: 2026-11-26T20:33:04+00:00 (aborted first attempt, old C_lo window rule)
+compiler: gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+flags512: -O3 -std=gnu11 -march=znver4 -mtune=znver4 -pthread -Wall -Wextra -Wno-unused-parameter -DVW=512 -mprefer-vector-width=512
+flags256: -O3 -std=gnu11 -march=znver4 -mtune=znver4 -pthread -Wall -Wextra -Wno-unused-parameter -DVW=256 -mprefer-vector-width=256
+source sha256:
+4a48c2e1a4dce67306d2f516d575a5bf681c9a1a7c26f87dc78ff3abd3f8bc6a  hk.c
+c8c1333e5a77691a6f376d68d0babc05bdd8fdb96ea6ff468d22b2ee02f378fc  kernels.h
+0f6c1255bb418fcd6b1baa84cef7ae6443f6007ce491c96f66b9dad929e0622d  simd.h

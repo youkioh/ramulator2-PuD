@@ -1,0 +1,8 @@
+date: 2026-11-26T20:49:56+00:00
+compiler: gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+flags512: -O3 -std=gnu11 -march=znver4 -mtune=znver4 -pthread -Wall -Wextra -Wno-unused-parameter -DVW=512 -mprefer-vector-width=512
+flags256: -O3 -std=gnu11 -march=znver4 -mtune=znver4 -pthread -Wall -Wextra -Wno-unused-parameter -DVW=256 -mprefer-vector-width=256
+source sha256:
+760c9b6734322261db57e399ca9a69cca73c5045e80df25997d02594b27d5e65  hk.c
+c8c1333e5a77691a6f376d68d0babc05bdd8fdb96ea6ff468d22b2ee02f378fc  kernels.h
+0f6c1255bb418fcd6b1baa84cef7ae6443f6007ce491c96f66b9dad929e0622d  simd.h
