@@ -2598,3 +2598,206 @@ Data: `data/e2e-gemv.csv` (all columns, per chip and per DIMM),
 - One channel simulated, system = x C_sys.
 - Case B charges each primitive at its first command (§26).
 - Host model is the calibrated phase5-3 model.
+
+### 27.4 KV capacity check
+
+All layers resident, PuD layout of this worktree's 1,024-row DDR4 profile.
+
+**Inputs.**
+- Layer count: 32 for `gpt3-6.7b`. This is from Brown et al. 2020, Table
+  2.1 (an external fact; the repo's `shapes.py` has no layer count).
+- `shapes.py`: H_kv = 32, d_head = 128, L = 2,048, C_sys = 8 (one DIMM, one
+  rank per channel).
+- Layout code (`layout.py`, `du_geometry`):
+  - row = 65,536 bitlines;
+  - one subarray = 1,024 rows = **8 MiB**;
+  - 16 Banks x 64 subarrays = **1,024 subarrays = 8 GiB per DIMM**.
+
+**Per-request payload.**
+- KV per request = 32 layers x 4,096 x 2,048 x 2 (K and V, FP8) =
+  **512 MiB**.
+- B = 128 is therefore 64 GiB, equal to the raw capacity of all 8 DIMMs.
+
+| (d,u) | columns / instance | instances / subarray | KV per subarray (of 8 MiB) | instances / DIMM | system (x 8) | B_max (all layers) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| (8,4), (4,8) | 8,192 | 8 | 4 MiB (50%) | 8,192 | 65,536 | **64** |
+| (2,2), (4,1) | 65,536 | 1 | 0.5 MiB (6.25%) | 1,024 | 8,192 | **8** |
+
+- Rows used per subarray: 744 at d·u = 32 (168 / 184 at d·u = 4). The rest
+  of the 8 MiB holds inputs, partial sums, constants, temporaries or
+  nothing.
+- A request needs 32 x 32 = 1,024 instances. So B_max = 2·d·u in general.
+- **Consequences for the runs:**
+  - The bank-filling runs exceed KV capacity:
+    - (8,4)/(4,8) at B = 128 by 2x;
+    - (2,2)/(4,1) at F4 (B = 16) also by 2x.
+  - They are valid only as a one-layer mechanism study, with each channel
+    holding one layer's slice.
+  - B = 64 at d·u = 32 is the largest capacity-consistent batch, and only if
+    nothing else shares the DIMMs.
+
+### 27.5 Slide layouts (8,4) and (4,8): bank-filling load, B = 128 (exceeds KV capacity, §27.4)
+
+**Workload.**
+- `gpt3-6.7b` with B = 128 (load `B128`): 128 x 32 / 8 = **512 instances
+  per channel**. That is 32x the slide's B = 4. It was chosen to fill
+  16 Banks x 4 subarrays, not as a realistic batch.
+- An instance has 8,192 columns, so 8 instances per row-set at `k = 1`.
+- 64 full row-sets, asserted for every run:
+  - 16 Banks;
+  - 4 sequential row-sets per Bank at `k = 1`;
+  - 2 lockstep pairs at `k = 2`;
+  - 1 lockstep quad at `k = 4`.
+- Row budget: 744 of 1,024 rows.
+- Score and Context both use the named (d,u). FP8 E4M3, L0, refresh on.
+- Same FLOPs at every `k` (1.07 GFLOP per channel).
+
+**Runs and baseline.**
+- No reduction was needed. Each simulation took ≤ 3 min wall time at
+  ≤ 2.2 GB RSS. The trace-based analysis took ≤ 10.5 min at ≤ 10.7 GB per
+  run.
+- Processor-only baseline: **17,181 µs**.
+
+Columns as in §27.1. Power is per chip, linear rule (primary in
+parentheses), PuD phases, tFAW window. IDD7 per chip = 313.6 mW.
+
+**(8,4), B = 128:**
+
+| `k` | Case | PuD-phase GFLOPS (sys) | sub-prim/µs | step µs | e2e GFLOPS (sys) | PuD tFAW peak mW/chip | step tFAW peak mW/chip | avg active subarrays (time) | U | U step | tFAW part |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | A | 22.3 (178) | 252 | 30,586 | 17.6 (140) | 339 (339) | 550 | 14.00 (14.45) | 87.5% | 68.9% | – |
+| 1 | B | 15.2 (122) | 172 | 41,785 | 12.8 (103) | 326 (326) | 550 | 9.56 (9.64) | 59.7% | 50.5% | 27.8% |
+| 2 | A | 44.5 (356) | 503 | 18,564 | 28.9 (231) | 616 (482) | 616 | 27.95 (28.88) | 87.3% | 56.8% | – |
+| 2 | B | 15.5 (124) | 175 | 41,214 | 13.0 (104) | 375 (306) | 550 | 9.72 (9.72) | 30.4% | 25.6% | 57.0% |
+| 4 | A | 88.6 (709) | 1,003 | 12,550 | 42.8 (342) | 1,164 (764) | 1,164 | 55.71 (57.67) | 87.0% | 42.0% | – |
+| 4 | B | 15.5 (124) | 175 | 41,170 | 13.0 (104) | 349 (306) | 550 | 9.73 (9.73) | 15.2% | 12.8% | 71.8% |
+
+- Phases (µs):
+  - Score + Context, A: 24,093 / 12,071 / 6,057; B: 35,292 / 34,721 /
+    34,677.
+  - Write 3,699; readback 1,841; host accumulation 320; other host 633.
+- Speed-up vs processor-only: A 0.56 / 0.93 / 1.37; B 0.41 / 0.42 / 0.42.
+
+**(4,8), B = 128:**
+
+| `k` | Case | PuD-phase GFLOPS (sys) | sub-prim/µs | step µs | e2e GFLOPS (sys) | PuD tFAW peak mW/chip | step tFAW peak mW/chip | avg active subarrays (time) | U | U step | tFAW part |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | A | 25.1 (201) | 252 | 28,240 | 19.0 (152) | 339 (339) | 550 | 14.00 (14.44) | 87.5% | 66.3% | – |
+| 1 | B | 17.1 (137) | 172 | 38,158 | 14.1 (113) | 326 (326) | 550 | 9.57 (9.65) | 59.8% | 49.1% | 27.7% |
+| 2 | A | 49.9 (399) | 501 | 17,575 | 30.6 (244) | 618 (483) | 618 | 27.87 (28.84) | 87.1% | 53.3% | – |
+| 2 | B | 17.4 (139) | 175 | 37,649 | 14.3 (114) | 368 (306) | 550 | 9.72 (9.73) | 30.4% | 24.9% | 56.7% |
+| 4 | A | 99.8 (798) | 1,002 | 12,200 | 44.0 (352) | 1,175 (771) | 1,175 | 55.72 (57.67) | 87.1% | 38.4% | – |
+| 4 | B | 17.4 (140) | 175 | 37,608 | 14.3 (114) | 349 (306) | 550 | 9.74 (9.74) | 15.2% | 12.5% | 71.9% |
+
+- Phases (µs):
+  - Score + Context, A: 21,420 / 10,755 / 5,380; B: 31,337 / 30,829 /
+    30,788.
+  - Write 1,854; readback 3,682; host accumulation 652; other host 633.
+- Speed-up: A 0.61 / 0.98 / 1.41; B 0.45 / 0.46 / 0.46.
+
+**Other peaks and averages per chip** (both layouts within ±5 mW unless
+noted; linear, primary in parentheses).
+
+PuD phases:
+- tRC: A 320 / 579 (454) / 1,098 (723); B 316 / 349 (306) / 348 (306).
+- 1 µs: A 292 / 517 (407) / 975 (645); B 260 / 269 (241) / 287 (238).
+- Dynamic-only tFAW: A 271 / 542 / 1,080; B 258 / 300 / 276.
+
+Whole step:
+- Peaks: tFAW 550 / 617 / 1,170 (A) and 550 (B) mW/chip.
+- Per DIMM, linear, tFAW: A 4,397 / 4,935 / 9,350 mW; B 4,397 mW.
+- Average:
+  - (8,4): A 296 / 441 (378) / 618 (479); B 238 / 242 (214) / 243 (200).
+  - (4,8): A 293 / 427 (368) / 583 (456); B 237 / 241 (214) / 242 (201).
+- Average over PuD phases: A 273 / 474 (378) / 874 (585); B 212 / 216 (182) /
+  217 (167).
+
+**Closed form.**
+- Isolated T_p = 66.7 CK (8,4) / 66.8 CK (4,8); c = 3.45 / 3.46 commands per
+  primitive; **N\* = 10.26 / 10.27**.
+- Case B: 9.56–9.74, i.e. 5.5% (`k` = 2, 4) to 7.3% (`k` = 1) below N\*,
+  the same refresh gap as (2,2).
+- Case A: the bus cap is 19.3·k, so the prediction is 16k. The simulation
+  reaches 87.0–87.5%, with bus utilisation 0.72.
+- Score and Context have identical programs again (47,444 primitives per
+  row-set for (8,4); 42,120 for (4,8)).
+
+### 27.6 Capacity-consistent variant: B = B_max = 64 (256 instances per channel, 32 row-sets)
+
+**Layout** (asserted; all row-sets full):
+- `k = 1`: 16 Banks x 2 sequential row-sets;
+- `k = 2`: 16 Banks x 1 lockstep pair;
+- `k = 4`: **8 Banks** x 1 lockstep quad (BLP = 16 cannot be held).
+
+**Utilisation** is given against the active-Bank maximum, (active Banks)·k,
+and in brackets against 16·k. Same FLOPs at every `k`
+(0.537 GFLOP per channel). Baseline: **8,871 µs**.
+
+**(8,4), B = 64:**
+
+| `k` | active Banks | Case | PuD-phase GFLOPS (sys) | sub-prim/µs | step µs | e2e GFLOPS (sys) | PuD tFAW peak mW/chip | step tFAW peak mW/chip | avg active subarrays (time) | U [vs 16k] | U step [vs 16k] |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 16 | A | 22.2 (178) | 252 | 15,591 | 17.2 (138) | 339 (339) | 550 | 13.98 (14.44) | 87.4% [87.4%] | 67.6% [67.6%] |
+| 1 | 16 | B | 15.2 (122) | 172 | 21,177 | 12.7 (101) | 326 (326) | 550 | 9.56 (9.64) | 59.7% [59.7%] | 49.8% [49.8%] |
+| 2 | 16 | A | 44.4 (355) | 502 | 9,574 | 28.0 (224) | 616 (482) | 616 | 27.89 (28.85) | 87.2% [87.2%] | 55.1% [55.1%] |
+| 2 | 16 | B | 15.5 (124) | 175 | 20,888 | 12.9 (103) | 374 (306) | 550 | 9.72 (9.72) | 30.4% [30.4%] | 25.2% [25.2%] |
+| 4 | 8 | A | 48.0 (384) | 543 | 9,120 | 29.4 (235) | 746 (497) | 746 | 30.16 (30.27) | 94.3% [47.1%] | 57.8% [28.9%] |
+| 4 | 8 | B | 15.5 (124) | 175 | 20,866 | 12.9 (103) | 375 (306) | 537 | 9.73 (9.73) | 30.4% [15.2%] | 25.3% [12.6%] |
+
+**(4,8), B = 64:**
+
+| `k` | active Banks | Case | PuD-phase GFLOPS (sys) | sub-prim/µs | step µs | e2e GFLOPS (sys) | PuD tFAW peak mW/chip | step tFAW peak mW/chip | avg active subarrays (time) | U [vs 16k] | U step [vs 16k] |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 16 | A | 25.0 (200) | 251 | 14,423 | 18.6 (149) | 337 (337) | 550 | 13.96 (14.43) | 87.3% [87.3%] | 64.9% [64.9%] |
+| 1 | 16 | B | 17.1 (137) | 172 | 19,360 | 13.9 (111) | 325 (325) | 550 | 9.57 (9.64) | 59.8% [59.8%] | 48.4% [48.4%] |
+| 2 | 16 | A | 49.8 (399) | 501 | 9,075 | 29.6 (237) | 613 (480) | 613 | 27.83 (28.82) | 87.0% [87.0%] | 51.6% [51.6%] |
+| 2 | 16 | B | 17.4 (139) | 175 | 19,103 | 14.1 (112) | 370 (306) | 550 | 9.72 (9.73) | 30.4% [30.4%] | 24.5% [24.5%] |
+| 4 | 8 | A | 54.0 (432) | 542 | 8,660 | 31.0 (248) | 739 (492) | 739 | 30.16 (30.28) | 94.2% [47.1%] | 54.1% [27.0%] |
+| 4 | 8 | B | 17.4 (140) | 175 | 19,084 | 14.1 (113) | 375 (306) | 537 | 9.74 (9.74) | 30.4% [15.2%] | 24.5% [12.3%] |
+
+**tFAW-attributable under-utilisation (U_A − U_B):**
+- 27.7% / 56.8% at `k` = 1, 2 for both layouts.
+- At `k = 4`: 63.8% against 8·4.
+
+**Speed-up vs processor-only:**
+- A: 0.57 / 0.93 / 0.97 (8,4) and 0.62 / 0.98 / 1.02 (4,8).
+- B: 0.42–0.46.
+
+**Phases (µs).**
+- (8,4): PuD (Score + Context), A 12,065 / 6,048 / 5,593; B ≈ 17,340–17,650.
+  Write 1,850, readback 920, host accumulation 160, other host 596.
+- (4,8): PuD, A 10,733 / 5,385 / 4,970; B ≈ 15,390–15,670. Write 928,
+  readback 1,841, host accumulation 326, other host 596.
+
+**Peaks at `k = 4`, 8 Banks, PuD phases, per chip.**
+- A: tRC 672 (451); 1 µs 554 (377).
+- B: tRC 348 (306); 1 µs 270 (228).
+
+### 27.7 What differs from (2,2)
+
+- **PuD-phase mechanism is unchanged.**
+  - The programs have the same mix (T_p ≈ 66.7 CK, N\* ≈ 10.27). Active
+    subarrays are the same to < 1%: A ≈ 0.87·16k, B ≈ 9.6–9.7.
+  - PuD-phase tFAW peaks are the same: B 326–375; A 339 / 616 / 1,170
+    mW/chip.
+  - The slide layouts' PuD-phase GFLOPS is lower, because the arithmetic per
+    primitive differs: about 15–17 GFLOPS in B, against 23 for (2,2).
+- **The step is PuD-dominated.**
+  - At d·u = 32 each row-set runs 42–47 k primitives per program, against
+    3.9 k for (2,2).
+  - PuD is 76–79% (A, `k = 1`) to 44–48% (A, `k = 4`) of the step,
+    against 44% / 16% for (2,2).
+  - So the tFAW effect reaches the end-to-end result almost undiluted:
+    - B is 3.1–3.3x slower than A at `k = 4` (1.77x for (2,2));
+    - whole-step U is 38–69% in A.
+  - Only Case A at `k = 4` beats the processor-only baseline: 1.37x /
+    1.41x at B = 128, and 1.02x for (4,8) at B = 64. B never does.
+- **B = 64 (capacity-consistent).**
+  - `k = 4` can keep only 8 Banks busy. A then loses the bus contention
+    (U = 94% of 8·4, bus utilisation 0.39) but has half the provisioned
+    subarrays. So `k = 4` gains only 8% in PuD-phase time (5% in step time)
+    over `k = 2` in A.
+  - B is unchanged at ≈ 9.7 active subarrays. This equals 30% of 8·4,
+    since the tFAW cap does not depend on Bank count once Banks·k ≥ N\*.
+- **Not run for the slide layouts:** NoRefresh sensitivity (the refresh gap
+  is inferred from (2,2), §27.2).
