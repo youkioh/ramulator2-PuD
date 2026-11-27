@@ -21,6 +21,12 @@ TRANSFER_GRANULARITIES = ("ideal", "row_burst")
 # Order of a WR/RD chain's records: "instance" (H §10 writer: group order, the
 # default) or "row" (sorted by Bank row and burst, so each row opens once).
 TRANSFER_ORDERS = ("instance", "row")
+# Per-slot arithmetic: "mul-add" (default; d MULs and d-1 serial ADDs with P/X scratch, 8-row
+# partial sums) or "fused" (opt-in; one fused dot-product operation per slot writing a 32-row
+# INT32 / binary32 partial sum, no scratch; tools.pud_operation_generator.majgraph).
+DOT_MODES = ("mul-add", "fused")
+FUSED_FORMATS = ("int8", "fp8-e4m3", "fp8-e5m2")
+FUSED_PS_BITS = 32
 # W §3: pud_subarray_set_max permits these; larger powers of two need the ideal flag.
 PAGE_K = (1, 2, 4, 8, 16)
 BURST_BYTES = 64
@@ -141,6 +147,51 @@ def arithmetic_requirements(fmt, variant="l0", optimized_add=True):
                 primitive_count={n: requirements[n]["primitive_count"] for n in (add, mul)})
 
 
+def fused_program_name(fmt, d):
+    """Registry-style name of the fused ``d``-pair dot product of ``fmt``."""
+    return f"{fmt}-dot{d}"
+
+
+@lru_cache(None)
+def fused_dot_builder(fmt, d):
+    """``Builder`` of the fused dot product: inputs Q{i}_{bit}, K{i}_{bit}; outputs R0..R31."""
+    if fmt not in FUSED_FORMATS:
+        raise LayoutError("fused dot product exists only for " + ", ".join(FUSED_FORMATS))
+    from tools.pud_operation_generator import majgraph
+    from tools.pud_operation_generator.fp8 import E4M3, E5M2
+    if fmt == "int8":
+        describe = majgraph.int8_dot_product(d)
+    else:
+        describe = majgraph.fp8_dot_product({"fp8-e4m3": E4M3, "fp8-e5m2": E5M2}[fmt], d)
+    builder, _ = majgraph.compile_circuit(describe)
+    expected = {f"{op}{i}_{bit}" for op in "QK" for i in range(d) for bit in range(8)}
+    if set(builder.inputs) != expected or len(builder.outputs["R"]) != FUSED_PS_BITS:
+        raise LayoutError("fused dot product does not have the Q/K inputs and 32 result rows")
+    return builder
+
+
+@lru_cache(None)
+def fused_dot_requirements(fmt, d):
+    """Constants, temporary rows and primitive count of one fused ``d``-pair dot product."""
+    from tools.pud_operation_generator.lowering import lower_to_physical, make_default_physical_layout
+    builder = fused_dot_builder(fmt, d)
+    rows = len(builder.inputs) + len(builder.constants) + FUSED_PS_BITS + 4096
+    lowered = lower_to_physical(builder, make_default_physical_layout(builder, rows))
+    return dict(name=fused_program_name(fmt, d), constants=tuple(sorted(builder.constants)),
+                one=builder.one, temporaries=lowered.additional_temporary_rows,
+                primitive_count=len(lowered.primitives))
+
+
+def fused_arithmetic(fmt, d_values):
+    """``arith`` record of the fused mode: the kinds' dot products share constants and temporaries."""
+    reqs = [fused_dot_requirements(fmt, d) for d in sorted(set(d_values))]
+    return dict(dot="fused", variant="l0", optimized_add=False, bits=8, ps_bits=FUSED_PS_BITS,
+                constants=tuple(sorted(set().union(*(r["constants"] for r in reqs)))),
+                one=reqs[0]["one"], temporaries=max(r["temporaries"] for r in reqs),
+                temporary_rows={r["name"]: r["temporaries"] for r in reqs},
+                primitive_count={r["name"]: r["primitive_count"] for r in reqs})
+
+
 @dataclass(frozen=True)
 class RowSet:
     """W §7 execution unit: one Bank and one aligned k-subarray set."""
@@ -191,12 +242,23 @@ class DuLayout:
 
     def __init__(self, fmt, *, L, G, n_inst, d_s, u_s, d_c=None, u_c=None, k=1,
                  ideal_salp=False, transfer_granularity="ideal", arith_variant="l0",
-                 optimized_add=True, transfer_order="instance", rows_per_subarray=1024, split=False):
+                 optimized_add=True, transfer_order="instance", rows_per_subarray=1024, split=False,
+                 dot="mul-add"):
         g = self.geometry = du_geometry(rows_per_subarray)
         # W §10a: split = Score (K) and Context (V) in two adjacent aligned k-sets of one Bank.
         self.split = bool(split)
-        self.arith = arithmetic_requirements(fmt, arith_variant,
-                                             bool(optimized_add) if arith_variant != "l0" else True)
+        if dot not in DOT_MODES:
+            raise LayoutError("dot must be 'mul-add' or 'fused'")
+        self.dot = dot
+        if dot == "fused":
+            if fmt not in FUSED_FORMATS:
+                raise LayoutError("fused dot product: format must be one of " + ", ".join(FUSED_FORMATS))
+            if arith_variant != "l0":
+                raise LayoutError("fused dot product has no corrected-FP8 arithmetic variant "
+                                  "(arith_variant / optimized_add); use 'l0'")
+        else:
+            self.arith = arithmetic_requirements(fmt, arith_variant,
+                                                 bool(optimized_add) if arith_variant != "l0" else True)
         self.fmt = fmt
         self.arith_variant = arith_variant
         for name, value in (("L", L), ("G", G), ("n_inst", n_inst)):
@@ -234,7 +296,12 @@ class DuLayout:
         self.transfer_order = transfer_order
 
         # W §7 row budget and fixed local-row order.
+        if dot == "fused":
+            self.arith = fused_arithmetic(fmt, (d_s, d_c))
         bits = self.bits = self.arith["bits"]
+        # Rows per partial-sum slot (fused: 32; mul-add: the element width).
+        self.ps_bits = self.arith.get("ps_bits", bits)
+        scratch = () if dot == "fused" else (("P", 1), ("X", 1))
         C, T = len(self.arith["constants"]), self.arith["temporaries"]
         self.constant_rows = {name: i for i, name in enumerate(self.arith["constants"])}
         self.temporary_rows = tuple(range(C, C + T))
@@ -242,21 +309,22 @@ class DuLayout:
         per_kind = dict(score=(("score_input", d_s), ("score_vector", d_s * u_s), ("score_ps", u_s)),
                         context=(("context_input", d_c), ("context_vector", d_c * u_c), ("context_ps", u_c)))
         if not self.split:
-            regions = per_kind["score"] + per_kind["context"] + (("P", 1), ("X", 1))
+            regions = per_kind["score"] + per_kind["context"] + scratch
             row = C + T
             for name, count in regions:
                 self.regions[name] = (row, count)
-                row += bits * count
+                row += self.region_stride(name) * count
             self.kind_rows = None
         else:
             # Each kind's subarray: constants, temporaries, {input, vector, PS}, P, X.
             regions, self.kind_rows = (), {}
             for kind, own in per_kind.items():
                 row = C + T
-                for name, count in own + ((f"{kind}_P", 1), (f"{kind}_X", 1)):
+                own_scratch = tuple((f"{kind}_{name}", count) for name, count in scratch)
+                for name, count in own + own_scratch:
                     self.regions[name] = (row, count)
-                    row += bits * count
-                regions += own + ((f"{kind}_P", 1), (f"{kind}_X", 1))
+                    row += self.region_stride(name) * count
+                regions += own + own_scratch
                 self.kind_rows[kind] = row
             row = max(self.kind_rows.values())
         self.rows_used = row
@@ -265,6 +333,8 @@ class DuLayout:
                                rows=row, rows_per_subarray=g["rows_per_subarray"])
         if self.split:
             self.row_budget["kind_rows"] = dict(self.kind_rows)
+        if dot == "fused":
+            self.row_budget.update(dot="fused", partial_sum_bits=self.ps_bits)
         if row > g["rows_per_subarray"]:
             raise LayoutError(f"row budget {row} exceeds {g['rows_per_subarray']} rows per subarray")
 
@@ -306,11 +376,15 @@ class DuLayout:
         """Local row of scratch slot ``name`` ("P" or "X") used by ``kind``'s program."""
         return self.slot_row(f"{kind}_{name}" if self.split else name)
 
+    def region_stride(self, region):
+        """Rows per slot of ``region``: ``ps_bits`` for partial sums, ``bits`` otherwise."""
+        return self.ps_bits if region.endswith("_ps") else self.bits
+
     def slot_row(self, region, index=0):
         first, count = self.regions[region]
         if not 0 <= index < count:
             raise IndexError(f"{region} slot {index} outside [0, {count})")
-        return first + self.bits * index
+        return first + self.region_stride(region) * index
 
     def bitline(self, beta, kind="score"):
         """W §7 L4: global bitline -> row-set, subarray (of ``kind``), rho, burst, mat, column."""
@@ -367,8 +441,9 @@ class DuLayout:
         g = self.geometry
         slots, cols = self._operand_cells(operand)
         betas = (instance * self.columns_per_instance + cols).astype(np.int64)
-        local_rows = tuple(self.slot_row(*slot) + bit for slot in slots for bit in range(self.bits))
-        useful = len(slots) * len(cols) * self.bits // 8
+        width = self.region_stride(slots[0][0])
+        local_rows = tuple(self.slot_row(*slot) + bit for slot in slots for bit in range(width))
+        useful = len(slots) * len(cols) * width // 8
         bursts_per_set = self.k * g["bursts_per_row"]
         touched = []
         for global_burst in np.unique(betas // g["burst_bits"]).tolist():
@@ -429,8 +504,12 @@ class DuLayout:
             per_bank[rs.flat_bank] = per_bank.get(rs.flat_bank, 0) + 1
         return {
             "format": self.fmt,
-            "arithmetic": {"variant": self.arith_variant, "optimized_add": self.arith["optimized_add"],
-                           "add": self.arith["add"], "mul": self.arith["mul"]},
+            "arithmetic": ({"variant": self.arith_variant, "optimized_add": self.arith["optimized_add"],
+                            "add": self.arith["add"], "mul": self.arith["mul"]} if self.dot == "mul-add" else
+                           {"variant": self.arith_variant, "optimized_add": False, "dot": "fused",
+                            "programs": {kind: fused_program_name(self.fmt, d)
+                                         for kind, d in (("score", self.d_s), ("context", self.d_c))}}),
+            **({"dot": self.dot} if self.dot != "mul-add" else {}),
             "L": self.L, "G": self.G, "n_inst": self.n_inst,
             "d_s": self.d_s, "u_s": self.u_s, "d_c": self.d_c, "u_c": self.u_c,
             "k": self.k, "ideal_salp": self.ideal_salp, "variant": self.variant,

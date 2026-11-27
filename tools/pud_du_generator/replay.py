@@ -130,6 +130,30 @@ def host_fold(partial_sums, fmt, variant="l0"):
     return acc
 
 
+def host_fold_fused(partial_sums, fmt):
+    """Fused mode: fold INT32 / binary32 partial sums over the last axis, ascending.
+
+    INT8: exact integer sum of the signed 32-bit partial sums (returned as
+    float32 for the host softmax / output). FP8: float32 additions of the
+    binary32 partial sums in the order of ``host_fold``.
+    """
+    partial_sums = np.asarray(partial_sums, dtype=np.uint32)
+    if fmt == "int8":
+        return partial_sums.view(np.int32).astype(np.int64).sum(axis=-1).astype(np.float32)
+    dec = partial_sums.view(np.float32)
+    acc = np.zeros(dec.shape[:-1], dtype=np.float32)
+    for c in range(dec.shape[-1]):
+        acc = (acc + dec[..., c]).astype(np.float32)
+    return acc
+
+
+def fold(layout, partial_sums):
+    """Host fold of the layout's partial sums (``host_fold`` or, in fused mode, ``host_fold_fused``)."""
+    if layout.dot == "fused":
+        return host_fold_fused(partial_sums, layout.fmt)
+    return host_fold(partial_sums, layout.fmt, layout.arith_variant)
+
+
 def host_softmax(scores):
     """Scale by 1/sqrt(128) and softmax over keys, float32; no causal mask."""
     x = (scores * np.float32(1.0 / np.sqrt(D_HEAD))).astype(np.float32)
@@ -168,8 +192,34 @@ def _serial(mul_t, add_t, inputs, vectors):
     return acc
 
 
+_AMX_TYPE = {"fp8-e4m3": "hf8", "fp8-e5m2": "bf8"}
+
+
+@lru_cache(None)
+def _fused_operand_table(fmt):
+    """Exact integer value of every operand byte (object array of Python ints)."""
+    if fmt == "int8":
+        return np.array([b - 256 if b > 127 else b for b in range(256)], dtype=object)
+    from tools.pud_operation_generator.amx_fp8_reference import convert_fp8_to_int64
+    return np.array([convert_fp8_to_int64(b, _AMX_TYPE[fmt]) for b in range(256)], dtype=object)
+
+
+def fused_dot(fmt, inputs, vectors):
+    """Fused reference over the last axis: INT8 -> int32 bits; FP8 -> AMX-FP8 binary32 bits (uint32)."""
+    table = _fused_operand_table(fmt)
+    exact = (table[inputs] * table[vectors]).sum(axis=-1)
+    if fmt == "int8":
+        return np.array([int(v) & 0xFFFFFFFF for v in exact.ravel()], dtype=np.uint32).reshape(exact.shape)
+    from tools.pud_operation_generator.amx_fp8_reference import convert_int128_to_fp32
+    t = _AMX_TYPE[fmt]
+    return np.array([convert_int128_to_fp32(int(v), t, t) for v in exact.ravel()],
+                    dtype=np.uint32).reshape(exact.shape)
+
+
 def reference_step(layout, tensors):
     """Logical NumPy reference of Score, host softmax, Context (per instance)."""
+    if layout.dot == "fused":
+        return _reference_step_fused(layout, tensors)
     mul_t, add_t = scalar_tables(layout.fmt, layout.arith_variant)
     L, G, d_s, d_c = layout.L, layout.G, layout.d_s, layout.d_c
     Q, K, V = tensors["Q"], tensors["K"], tensors["V"]
@@ -187,6 +237,26 @@ def reference_step(layout, tensors):
     s, v = np.broadcast_arrays(s, v)
     context_ps = _serial(mul_t, add_t, s, v)
     context = host_fold(context_ps, layout.fmt, layout.arith_variant) * scale[..., None]
+    return dict(score_ps=score_ps, scores=scores, S=S, S_scale=scale,
+                context_ps=context_ps, context=context.astype(np.float32))
+
+
+def _reference_step_fused(layout, tensors):
+    """Fused-mode reference: one exact dot product per (output, chunk), then the fused host fold."""
+    L, G, d_s, d_c = layout.L, layout.G, layout.d_s, layout.d_c
+    Q, K, V = tensors["Q"], tensors["K"], tensors["V"]
+    n = layout.n_inst
+    q = Q.reshape(n, G, 1, D_HEAD // d_s, d_s)
+    k = K.reshape(n, 1, L, D_HEAD // d_s, d_s)
+    q, k = np.broadcast_arrays(q, k)
+    score_ps = fused_dot(layout.fmt, q, k)
+    scores = fold(layout, score_ps)
+    S, scale = encode_run_format(host_softmax(scores), layout.fmt)
+    s = S.reshape(n, G, 1, L // d_c, d_c)
+    v = V.reshape(n, 1, L // d_c, d_c, D_HEAD).transpose(0, 1, 4, 2, 3)
+    s, v = np.broadcast_arrays(s, v)
+    context_ps = fused_dot(layout.fmt, s, v)
+    context = fold(layout, context_ps) * scale[..., None]
     return dict(score_ps=score_ps, scores=scores, S=S, S_scale=scale,
                 context_ps=context_ps, context=context.astype(np.float32))
 
@@ -229,25 +299,32 @@ class PhysicalMemory:
         plane[rho] = bits
         return int.from_bytes(np.packbits(plane, bitorder="little").tobytes(), "little")
 
-    def write(self, first_row, betas, values, kind="score"):
-        """Write bytes ``values`` (one per beta) into one slot (8 bit rows) of ``kind``'s subarrays."""
-        values = np.asarray(values, dtype=np.uint8)
+    def write(self, first_row, betas, values, kind="score", bits=None):
+        """Write ``values`` (one per beta) into one slot (``bits`` rows, default the layout's 8) of ``kind``'s subarrays."""
+        bits = self.layout.bits if bits is None else bits
+        values = np.asarray(values, dtype=np.uint8 if bits <= 8 else np.uint64)
         for key, (sel, rho) in self._segments(betas, kind).items():
             rows = self.rows[key]
             region = self._word(rho, 1)
-            for bit in range(self.layout.bits):
+            for bit in range(bits):
                 word = self._word(rho, (values[sel] >> bit) & 1)
                 rows[first_row + bit] = (rows[first_row + bit] & ~region) | word
 
-    def read(self, first_row, betas, kind="score"):
-        out = np.zeros(len(betas), dtype=np.uint8)
+    def read(self, first_row, betas, kind="score", bits=None):
+        """Read one slot of ``bits`` rows (default the layout's 8): uint8 words, or uint32 above 8 bits."""
+        bits = self.layout.bits if bits is None else bits
+        dtype = np.uint8 if bits <= 8 else np.uint32
+        out = np.zeros(len(betas), dtype=dtype)
         for key, (sel, rho) in self._segments(betas, kind).items():
             rows = self.rows[key]
-            for bit in range(self.layout.bits):
+            for bit in range(bits):
                 plane = np.unpackbits(np.frombuffer(
                     rows[first_row + bit].to_bytes(self.lanes // 8, "little"), dtype=np.uint8),
                     bitorder="little")
-                out[sel] |= (plane[rho] << bit).astype(np.uint8)
+                if dtype is np.uint8:
+                    out[sel] |= (plane[rho] << bit).astype(np.uint8)
+                else:
+                    out[sel] |= plane[rho].astype(np.uint32) << np.uint32(bit)
         return out
 
 
@@ -345,7 +422,8 @@ def replay_step(layout, workload, tensors, seed=0):
         m = L if kind == "score" else D_HEAD
         chunks = D_HEAD // d if kind == "score" else L // d
         split = layout.score_column if kind == "score" else layout.context_column
-        out = np.zeros((n, G, m, chunks), dtype=np.uint8)
+        ps_bits = layout.region_stride(f"{kind}_ps")
+        out = np.zeros((n, G, m, chunks), dtype=np.uint8 if ps_bits <= 8 else np.uint32)
         protected = _protected_rows(layout, kind)
         program = workload.programs[kind]
         for g in range(G):
@@ -361,13 +439,14 @@ def replay_step(layout, workload, tensors, seed=0):
             for group in layout.transfer_groups(f"{kind}_ps"):
                 t, c = split(group.betas - group.instance * layout.columns_per_instance)
                 for name, j in group.slots:
-                    out[group.instance, g, t * u + j, c] = memory.read(layout.slot_row(name, j), group.betas, kind)
+                    out[group.instance, g, t * u + j, c] = memory.read(layout.slot_row(name, j), group.betas,
+                                                                       kind, ps_bits)
         return out
 
     score_ps = run_kind("score", tensors["Q"])
-    scores = host_fold(score_ps, layout.fmt, layout.arith_variant)
+    scores = fold(layout, score_ps)
     S, scale = encode_run_format(host_softmax(scores), layout.fmt)
     context_ps = run_kind("context", S)
-    context = host_fold(context_ps, layout.fmt, layout.arith_variant) * scale[..., None]
+    context = fold(layout, context_ps) * scale[..., None]
     return dict(score_ps=score_ps, scores=scores, S=S, S_scale=scale,
                 context_ps=context_ps, context=context.astype(np.float32), memory=memory)

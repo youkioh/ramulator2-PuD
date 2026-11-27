@@ -55,11 +55,40 @@ def lowered_primitives(name, a, b, dst, constants, temporaries, rows_per_subarra
     return _LOWERING_CACHE[key]
 
 
+def lowered_dot_primitives(fmt, d, q, k, dst, constants, temporaries, rows_per_subarray):
+    """Lowered (trace opcode, local rows) list of one fused ``d``-pair dot product; cached by layout.
+
+    ``q[i]``/``k[i]`` = first local row of pair ``i``'s 8-row operands; ``dst`` = first of 32 result rows.
+    """
+    from .layout import FUSED_PS_BITS, fused_dot_builder, fused_program_name
+    program = fused_dot_builder(fmt, d)
+    inputs = {f"{op}{i}_{bit}": rows[i] + bit for op, rows in (("Q", q), ("K", k))
+              for i in range(d) for bit in range(8)}
+    layout = PhysicalRowLayout(
+        rows_per_subarray, inputs, {key: constants[key] for key in program.constants},
+        dict(zip(program.outputs["R"], range(dst, dst + FUSED_PS_BITS))), temporary_rows=temporaries)
+    key = (fused_program_name(fmt, d), layout.local_row_count,
+           tuple(sorted(layout.inputs.items())),
+           tuple(sorted(layout.constants.items())),
+           tuple(sorted(layout.outputs.items())), layout.temporary_rows)
+    if key not in _LOWERING_CACHE:
+        lowered = lower_to_physical(program, layout)
+        if lowered.additional_temporary_rows != len(temporaries):
+            raise AssertionError("lowering temporary rows differ from requirements")
+        _LOWERING_CACHE[key] = tuple(
+            (OPCODES.get(p.opcode, p.opcode), p.physical_rows) for p in lowered.primitives)
+    return _LOWERING_CACHE[key]
+
+
 @dataclass(frozen=True)
 class Operation:
-    """One lowered MUL or ADD of the stream: requests [first, end)."""
-    op: str          # "MUL" or "ADD"
-    program: str     # BUILDERS name
+    """One lowered MUL, ADD or fused DOT of the stream: requests [first, end).
+
+    For "DOT", ``a``/``b`` are the first rows of the first input / vector slot and
+    ``step`` is 0; the operation reads all ``d`` input and vector slots of its tile slot.
+    """
+    op: str          # "MUL", "ADD" or "DOT"
+    program: str     # BUILDERS name (fused: ``layout.fused_program_name``)
     slot: int        # tile slot j (partial-sum slot)
     step: int        # chunk position i
     a: int           # first local row of input A
@@ -92,6 +121,8 @@ def build_program(layout, kind):
     """W §7: per tile slot j, d MULs and d-1 serial ADDs into PS[j]."""
     if kind not in KINDS:
         raise ValueError("kind must be 'score' or 'context'")
+    if layout.dot == "fused":
+        return _build_fused_program(layout, kind)
     d, u = (layout.d_s, layout.u_s) if kind == "score" else (layout.d_c, layout.u_c)
     arith, bits = layout.arith, layout.bits
     rows = layout.geometry["rows_per_subarray"]
@@ -117,4 +148,23 @@ def build_program(layout, kind):
         for i in range(1, d):
             emit("MUL", j, i, inp(i), vec(i), P)
             emit("ADD", j, i, acc[i - 1], P, acc[i])
+    return PuDProgram(kind, tuple(operations), tuple(primitives))
+
+
+def _build_fused_program(layout, kind):
+    """Fused mode: per tile slot j, one DOT of input slots 0..d-1 and vector slots j*d..j*d+d-1 into PS[j]."""
+    from .layout import fused_program_name
+    d, u = (layout.d_s, layout.u_s) if kind == "score" else (layout.d_c, layout.u_c)
+    name = fused_program_name(layout.fmt, d)
+    rows = layout.geometry["rows_per_subarray"]
+    temporaries = layout.temporary_rows[:layout.arith["temporary_rows"][name]]
+    q = tuple(layout.slot_row(f"{kind}_input", i) for i in range(d))
+    operations, primitives = [], []
+    for j in range(u):
+        k = tuple(layout.slot_row(f"{kind}_vector", j * d + i) for i in range(d))
+        dst = layout.slot_row(f"{kind}_ps", j)
+        lowered = lowered_dot_primitives(layout.fmt, d, q, k, dst, layout.constant_rows, temporaries, rows)
+        first = len(primitives)
+        primitives.extend(lowered)
+        operations.append(Operation("DOT", name, j, 0, q[0], k[0], dst, first, len(primitives)))
     return PuDProgram(kind, tuple(operations), tuple(primitives))

@@ -525,8 +525,9 @@ python3 -m tools.pud_operation_generator --library-check
 The fused dot product is defined in
 [`docs/pud/decisions/pud-gemv-gemm-workload.md`](../../docs/pud/decisions/pud-gemv-gemm-workload.md)
 ("Fused dot-product operation"). It is separate from the fourteen
-element-wise profiles above, which are unchanged, and it is not yet used by
-the GEMV, GEMM, or d/u generators.
+element-wise profiles above, which are unchanged. It is not yet used by the
+GEMV or GEMM generators; the d/u generator uses it only in its opt-in fused
+mode (`dot="fused"`, `tools/pud_du_generator`).
 
 | Module | Contents |
 |---|---|

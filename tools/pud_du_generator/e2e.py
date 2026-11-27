@@ -26,7 +26,7 @@ from tools.pud_energy import oracle, prior_art
 
 from . import capacity as capacity_model
 from . import host_model, metrics
-from .layout import D_HEAD, DuLayout, LayoutError, du_geometry
+from .layout import D_HEAD, DOT_MODES, DuLayout, LayoutError, du_geometry
 from .shapes import SHAPES, attention_core_flops, layer_flops
 from .simulate import run as simulate_run
 from .simulate import simulation_config
@@ -65,7 +65,7 @@ def make_config(shape, fmt="fp8-e4m3", du=(4, 8), k=1, *, arith_variant="l0", op
                 ideal_salp=False, transfer_granularity="ideal", refresh=True, L=None, G=None,
                 n_inst=None, host=None, energy=None, trace_window_ck=TRACE_WINDOW_CK_DEFAULT,
                 transfer_order="instance", controller=None, capacity=None, rows_per_subarray=512,
-                split=None):
+                split=None, dot="mul-add"):
     """Canonical e2e configuration (JSON-serializable; the cache key covers all of it).
 
     ``transfer_order`` and ``controller`` (``CONTROLLER_PARAMS`` overrides)
@@ -80,7 +80,14 @@ def make_config(shape, fmt="fp8-e4m3", du=(4, 8), k=1, *, arith_variant="l0", op
     (default: split exactly when 512). The ``geometry`` entry is recorded only
     when it differs from the phase-5 (1,024, combined) geometry, so phase-5
     configurations and their cache keys are unchanged.
+    ``dot`` = "fused" (opt-in) computes each partial-sum slot with one fused
+    dot-product operation (32-row partial sums, no P/X scratch); it enters
+    the configuration only when given, and has no corrected-FP8 variant.
     """
+    if dot not in DOT_MODES:
+        raise ValueError("dot must be one of " + ", ".join(DOT_MODES))
+    if dot == "fused" and arith_variant != "l0":
+        raise ValueError("dot 'fused' has no corrected-FP8 arithmetic variant (arith_variant / optimized_add)")
     name, dims = shape_dims(shape)
     params = host_model.host_params(host)
     du = list(du) + [None] * (4 - len(du))
@@ -102,6 +109,8 @@ def make_config(shape, fmt="fp8-e4m3", du=(4, 8), k=1, *, arith_variant="l0", op
     optional = {}
     if transfer_order != "instance":
         optional["transfer_order"] = transfer_order
+    if dot != "mul-add":
+        optional["dot"] = dot
     if controller:
         optional["controller"] = controller
     split = rows_per_subarray == 512 if split is None else bool(split)
@@ -139,7 +148,8 @@ def run_name(config):
     geo = geometry_kwargs(config)
     tag = "" if geo == dict(rows_per_subarray=1024, split=False) else \
         f"-r{geo['rows_per_subarray']}{'s' if geo['split'] else ''}"
-    return f"{config['shape']}-{config['format']}-{config['arith_variant']}-du{du}-k{config['k']}{tag}"
+    dot = "" if config.get("dot", "mul-add") == "mul-add" else f"-{config['dot']}"
+    return f"{config['shape']}-{config['format']}-{config['arith_variant']}{dot}-du{du}-k{config['k']}{tag}"
 
 
 def build_workload(config):
@@ -150,7 +160,8 @@ def build_workload(config):
         k=config["k"], ideal_salp=config["ideal_salp"],
         transfer_granularity=config["transfer_granularity"], arith_variant=config["arith_variant"],
         optimized_add=config["optimized_add"] if config["arith_variant"] != "l0" else True,
-        transfer_order=config.get("transfer_order", "instance"), **geometry_kwargs(config)))
+        transfer_order=config.get("transfer_order", "instance"), dot=config.get("dot", "mul-add"),
+        **geometry_kwargs(config)))
 
 
 def geometry_kwargs(config):
@@ -485,7 +496,7 @@ def baseline_config(config):
     """
     return {k: v for k, v in config.items()
             if k not in ("du", "k", "ideal_salp", "arith_variant", "optimized_add", "transfer_granularity",
-                         "transfer_order", "controller", "geometry", "capacity")}
+                         "transfer_order", "controller", "geometry", "capacity", "dot")}
 
 
 def baseline(config, root, mode="simulated", force=False):
@@ -690,6 +701,8 @@ def flat_row(result):
                row_set_count=result["manifest"]["row_set_count"],
                sequential_row_sets_per_bank=result["manifest"]["sequential_row_sets_per_bank"],
                host_adds=result["manifest"]["host_adds"]["total"])
+    if c.get("dot", "mul-add") != "mul-add":
+        row["dot"] = c["dot"]
     for section in ("latency", "throughput", "energy_nj", "flops_per_j", "power", "bus", "data_movement",
                     "cross_check", "comparison"):
         _flatten(section, result.get(section), row)

@@ -8,7 +8,7 @@ import argparse
 import json
 from pathlib import Path
 
-from .layout import FORMATS, TRANSFER_GRANULARITIES
+from .layout import DOT_MODES, FORMATS, TRANSFER_GRANULARITIES
 from .shapes import C_SYS_DEFAULT, SHAPES
 from .simulate import run, workload_for
 
@@ -37,6 +37,8 @@ def main(argv=None):
                         help="l0 (existing arithmetic) or a corrected FP8 level, e.g. l3-ftz")
     parser.add_argument("--no-optimized-add", action="store_true",
                         help="corrected level with the unoptimized ADD datapath")
+    parser.add_argument("--dot", choices=DOT_MODES, default="mul-add",
+                        help="per-slot arithmetic: mul-add (default) or one fused dot product (opt-in)")
     parser.add_argument("--du", type=_du, required=True, help="d_s,u_s[,d_c,u_c]")
     parser.add_argument("--k", type=int, default=1)
     parser.add_argument("--ideal-salp", action="store_true")
@@ -55,7 +57,7 @@ def main(argv=None):
                             n_inst=args.n_inst, c_sys=args.c_sys, k=args.k, ideal_salp=args.ideal_salp,
                             transfer_granularity=args.transfer_granularity,
                             arith_variant=args.arith_variant,
-                            optimized_add=not args.no_optimized_add)
+                            optimized_add=not args.no_optimized_add, dot=args.dot)
     result = run(workload, args.out, shape=args.shape, c_sys=args.c_sys, host_cycles=dict(args.host),
                  refresh=not args.no_refresh, energy=args.energy, energy_trace=args.energy_trace,
                  command_trace=args.command_trace, generate_only=args.generate_only)

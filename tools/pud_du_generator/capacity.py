@@ -13,7 +13,9 @@ Column of one instance (W §7): ``C`` constant rows, ``T`` temporaries,
 rows, ``b*(u_s + u_c)`` partial-sum rows and ``2b`` scratch rows (``P``,
 ``X``); an instance has ``128*L/(d*u)`` columns. A *band* is the
 per-instance part of a column; several bands can be stacked in one subarray
-when a column needs fewer rows than the subarray has.
+when a column needs fewer rows than the subarray has. With ``dot = "fused"``
+a partial sum is 32 rows (INT32 / binary32), there is no ``P``/``X`` scratch,
+and ``T`` is the fused operation's temporaries.
 
 Packing policies:
 
@@ -93,7 +95,7 @@ def dimm_geometry(rows_per_subarray=512, rows_per_bank=None):
                 profile=g["name"], profile_rows_per_subarray=g["rows_per_subarray"])
 
 
-def column_rows(fmt, L, du, arith_variant="l0", optimized_add=True):
+def column_rows(fmt, L, du, arith_variant="l0", optimized_add=True, dot="mul-add"):
     """Rows of one instance column by category, per kind and combined.
 
     Uses ``DuLayout`` for every W §7 constraint (raises ``LayoutError``); the
@@ -102,14 +104,14 @@ def column_rows(fmt, L, du, arith_variant="l0", optimized_add=True):
     d_s, u_s, d_c, u_c = du
     # Split 1,024-row layout: every W §7 constraint, per-kind rows only checked against 1,024.
     lay = DuLayout(fmt, L=L, G=1, n_inst=1, d_s=d_s, u_s=u_s, d_c=d_c, u_c=u_c,
-                   arith_variant=arith_variant, optimized_add=optimized_add, split=True)
-    b = lay.bits
+                   arith_variant=arith_variant, optimized_add=optimized_add, split=True, dot=dot)
+    b, p = lay.bits, lay.ps_bits
     common = dict(constants=lay.row_budget["constants"], temporaries=lay.row_budget["temporaries"],
-                  scratch=2 * b)
-    score = dict(common, replicas=b * d_s, payload=b * d_s * u_s, partial_sums=b * u_s)
-    context = dict(common, replicas=b * d_c, payload=b * d_c * u_c, partial_sums=b * u_c)
+                  scratch=0 if lay.dot == "fused" else 2 * b)
+    score = dict(common, replicas=b * d_s, payload=b * d_s * u_s, partial_sums=p * u_s)
+    context = dict(common, replicas=b * d_c, payload=b * d_c * u_c, partial_sums=p * u_c)
     both = dict(common, replicas=b * (d_s + d_c), payload=b * (d_s * u_s + d_c * u_c),
-                partial_sums=b * (u_s + u_c))
+                partial_sums=p * (u_s + u_c))
     assert (sum(score.values()), sum(context.values())) == (lay.kind_rows["score"], lay.kind_rows["context"])
     return dict(rows=both, score=score, context=context, rows_used=sum(both.values()), bits=b,
                 columns_per_instance=lay.columns_per_instance)
@@ -126,7 +128,7 @@ def _band(rows, policy, height):
 
 def capacity(shape, fmt, du, k=1, *, c_sys=8, layers=None, policy=DEFAULT_POLICY, reserved_fraction=0.0,
              rows_per_subarray=512, split=None, rows_per_bank=None, B=None, n_inst=None, arith_variant="l0",
-             optimized_add=True):
+             optimized_add=True, dot="mul-add"):
     """Capacity record of one (shape, format, (d_s,u_s,d_c,u_c), k) configuration.
 
     ``shape``: W §9 name or dims dict (``H_kv``, ``L``; ``name`` for the layer
@@ -152,7 +154,7 @@ def capacity(shape, fmt, du, k=1, *, c_sys=8, layers=None, policy=DEFAULT_POLICY
     d_s, u_s, d_c, u_c = du
     du = (d_s, u_s, d_s if d_c is None else d_c, u_s if u_c is None else u_c)
     L, H_kv = dims["L"], dims["H_kv"]
-    col = column_rows(fmt, L, du, arith_variant, optimized_add)
+    col = column_rows(fmt, L, du, arith_variant, optimized_add, dot)
     split = rows_per_subarray == 512 if split is None else bool(split)
     g = dimm_geometry(rows_per_subarray, rows_per_bank)
     height = g["rows_per_subarray"]
@@ -175,7 +177,8 @@ def capacity(shape, fmt, du, k=1, *, c_sys=8, layers=None, policy=DEFAULT_POLICY
         instances_per_band=g["columns_per_subarray"] / col["columns_per_instance"],
         columns_per_instance=col["columns_per_instance"], usable_column_ranges=cols,
         n_inst_max=n_max, B_max=B_max, instance_layers_per_dimm_max=n_max * layers,
-        payload_bytes_per_instance_layer=2 * D_HEAD * L * col["bits"] // 8)
+        payload_bytes_per_instance_layer=2 * D_HEAD * L * col["bits"] // 8,
+        **({"dot": dot} if dot != "mul-add" else {}))
     ctx = dict(col=col, g=g, members=members, unit=unit)
     rec["breakdown_at_B_max"] = _breakdown(rec, B_max * H_kv // c_sys, ctx)
     rec["layout_efficiency"] = rec["breakdown_at_B_max"]["payload"]
@@ -270,6 +273,7 @@ def report(config):
                         layers=opts.get("layers"), policy=opts.get("policy", DEFAULT_POLICY),
                         reserved_fraction=opts.get("reserved_fraction", 0.0), n_inst=config["sizes"]["n_inst"],
                         arith_variant=config["arith_variant"],
-                        optimized_add=config["optimized_add"] if config["arith_variant"] != "l0" else True)
+                        optimized_add=config["optimized_add"] if config["arith_variant"] != "l0" else True,
+                        dot=config.get("dot", "mul-add"))
     except LayoutError:
         return None

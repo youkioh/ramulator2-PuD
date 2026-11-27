@@ -1,5 +1,7 @@
 Status: Proposed
 
+Scope note (2026-11-27, Proposed): an opt-in fused mode (`dot = "fused"`; default `"mul-add"`) computes each partial-sum slot `j` with one fused dot-product operation (`op = "DOT"`) as defined in [pud-gemv-gemm-workload](pud-gemv-gemm-workload.md) ("Fused dot-product operation"). Its partial sums are 32 rows (INT32 for INT8; binary32 for FP8 E4M3/E5M2), read back as 4 bytes each, and there are no `P`/`X` scratch rows; the row budget per kind is `C + T_dot + 8*d*(1+u) + 32*u`, where `C` and `T_dot` are the fused operation's constants and temporaries (`T_dot` shared as the maximum over the kinds). The corrected-FP8 arithmetic variants have no fused equivalent and are rejected. The default remains the MUL+ADD composition below, which is unchanged.
+
 Question
 
 How does the simulator represent circuit-change-free (full-row PRADA) GEMV/GEMM
