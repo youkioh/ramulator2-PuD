@@ -243,9 +243,8 @@ COLUMNS = (
     "cross_check.transfer_efficiency", "comparison.analytical_ns", "comparison.simulated_ns",
     "comparison.speedup_vs_simulated", "comparison.speedup_vs_analytical",
     "comparison.energy_ratio_vs_simulated.layer_with_host", "comparison.energy_ratio_vs_simulated.core",
-    "prior_art.total_nj", "refreshes", "latency.host_ns_by_kind.dispatch", "latency.host_ns_by_kind.memory",
-    "latency.host_ns_by_kind.accumulation", "latency.host_ns_by_kind.elementwise",
-    "latency.host_ns_by_kind.gemv_compute", "latency.host_ns_by_kind.transpose", "latency.breakdown_ns.transpose",
+    "prior_art.total_nj", "refreshes", "latency.host_ns_by_kind.fc", "latency.host_ns_by_kind.accumulation",
+    "latency.host_ns_by_kind.softmax", "latency.breakdown_ns.transpose",
     "B", *(f"capacity.{name}" for name in e2e.CAPACITY_COLUMNS), "capacity.feasible_column_layout",
     "capacity.B_max_column_layout",
 )
