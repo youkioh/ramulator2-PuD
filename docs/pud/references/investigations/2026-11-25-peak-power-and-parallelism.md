@@ -2425,3 +2425,176 @@ is `fig/heatmap-underutil-sensitivity-score`.
     one charge per Request; ≤ 4 per window with conventional ACTs; tRRD
     only in `-rrd`; weight 1 ignores `k`; slot holding `⌈w·nFAW⌉`; strict
     fit and infeasibility; strict = amortised at weight 1; invalid exponent.
+
+## 27. End-to-end GEMV at 16 Banks: `k` = 1, 2, 4, Case A vs B [M]
+
+**Workload (what was simulated).**
+- MHA `gpt3-6.7b` (G = 1) decode-step attention: Score (q·Kᵀ) and Context
+  (s·V) GEMVs, FP8 E4M3, existing arithmetic (L0), L = 2,048.
+- Load F4 (B = 16, 64 instances per channel; existing e2e convention,
+  `experiments/pud_e2e_results/sweep.py`). C_sys = 8.
+- (d,u) = (2,2) (headline) and (4,1) (second point: write-heavy instead of
+  readback-heavy). Both give 64 x 65,536 instance columns = exactly 64
+  subarrays. Layout summary, asserted for all 12 runs: 16 Banks used at every
+  `k`; 4 sequential row-sets per Bank at `k = 1`, 2 lockstep pairs at
+  `k = 2`, 1 lockstep quad at `k = 4`; every row-set full. Same FLOPs
+  (67.1 MFLOP per channel) at every `k`.
+- (2,2) is the fastest F4 point that fills 16 Banks x 4 subarrays at
+  `k` ≤ 4 (3,084 µs at `k = 4`; the F4 optimum (2,4) at `k = 8` is 3,037 µs).
+- Case A: `exempt` (default). Case B: controller
+  `pud_activation_window = primitive_strict`, `pud_activation_k_exponent =
+  1`, now passed through the e2e runner (`--activation-window`).
+- **Refresh on (AllBank), as in all e2e runs.** A NoRefresh series is
+  given for attribution (`data/e2e-gemv-norefresh.csv`).
+- Case A reproduces the existing grid exactly (`grid-e4m3-F4.csv`: 3,084.1 /
+  3,589.5 / 3,632.0 µs).
+- Processor-only baseline (simulated, same load): **2,637 µs** per step.
+
+**Definitions.**
+- PuD phases = `pud_score_0` + `pud_context_0` (phase start to end).
+- Utilisation `U` = average active subarrays ÷ (16 x `k`). Active = executing
+  a PuD primitive, credited with its **isolated** duration (productive
+  N_eff, §22). Isolated durations: each program alone on one Bank,
+  NoRefresh, from the command trace.
+- Whole-step `N_avg` = the same numerator over the whole step.
+- Cross-check: time-based N_eff (first command → terminal PRE + tRP, from
+  the `CmdTraceRecorder` trace of a re-simulation that reproduces the run's
+  cycles and plugin peaks exactly).
+- FLOPS = logical 2·M·K·N of both GEMVs (H §8). PuD-phase GFLOPS = FLOPs ÷
+  PuD-phase time; end-to-end GFLOPS = FLOPs ÷ step time. Both for one
+  channel (one DIMM); system = x C_sys.
+- **Power per chip** = per-DIMM value ÷ 8. The plugin record has
+  `chips = 8`, and every command on this path acts on all 8 chips in
+  lockstep. The I/O term is included in per-chip "total" and "dynamic" (it
+  is specified per DIMM burst, 11.3 pJ/bit x 512 bit; apportioned equally,
+  1/8 per x8 chip, i.e. 64 bits each).
+- Envelopes per chip: IDD7 = VDD·IDD7 + VPP·IPP7 = 1.2·228 + 2.5·16 =
+  **313.6 mW**; tFAW envelope = 4·E/tFAW + P_ACT_STBY = **172.5 mW**.
+- Linear `k` rule (`*_upper`, E·k) is the reference; primary
+  (E·(0.496 + 0.504k)) in parentheses. At `k = 1` they coincide.
+
+### 27.1 Headline, (d,u) = (2,2), refresh on
+
+| `k` | Case | PuD-phase GFLOPS (sys) | sub-prim/µs | step µs | e2e GFLOPS (sys) | PuD tFAW peak mW/chip | step tFAW peak mW/chip | avg active subarrays (time) | U | U step |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | A | 33.1 (265) | 249 | 4,602 | 14.6 (117) | 332 (332) | 590 | 13.85 (14.37) | 86.6% | 38.1% |
+| 1 | B | 22.9 (183) | 172 | 5,509 | 12.2 (97) | 326 (326) | 590 | 9.57 (9.65) | 59.8% | 31.8% |
+| 2 | A | 66.2 (530) | 497 | 3,590 | 18.7 (150) | 607 (475) | 607 | 27.69 (28.73) | 86.5% | 24.4% |
+| 2 | B | 23.3 (187) | 175 | 5,454 | 12.3 (98) | 361 (306) | 590 | 9.75 (9.76) | 30.5% | 16.1% |
+| 4 | A | 132.2 (1,057) | 992 | 3,084 | 21.8 (174) | 1,139 (747) | 1,139 | 55.28 (57.40) | 86.4% | 14.2% |
+| 4 | B | 23.3 (187) | 175 | 5,452 | 12.3 (98) | 349 (306) | 590 | 9.76 (9.76) | 15.3% | 8.0% |
+
+- Phase breakdown (µs), A at `k` = 1 / 2 / 4: PuD Score + Context 2,026 /
+  1,014 / 508; write 924, readback 920, host accumulation 164, other host
+  568 at every `k`.
+- B: PuD 2,933 / 2,878 / 2,876; transfers and host are unchanged.
+- Under-utilisation (PuD phases):
+  - Case A loss (bus + refresh): 13.4–13.6% at every `k`. NoRefresh:
+    9.4%, so refresh costs about 4 points.
+  - tFAW-attributable (U_A − U_B): 26.8% / 56.1% / 71.1% at `k` =
+    1 / 2 / 4.
+- Other peaks per chip, PuD phases, linear (primary):
+  - tRC: A 322 / 572 (449) / 1,093 (720); B 316 / 349 (306) / 348 (306).
+  - 1 µs: A 290 / 514 (405) / 967 (640); B 259 / 268 (240) / 287 (238).
+  - Dynamic-only tFAW peak: A 264 / 533 / 1,052; B 259 / 291 / 276.
+- Step peaks:
+  - Per DIMM, linear, tFAW window: A 4,719 / 4,858 / 9,109 mW; B 4,719 at
+    every `k`.
+  - Step tRC / 1 µs peaks per chip: A 544 / 572 / 1,093 and 458 / 514 / 967;
+    B 544 and 456–458 at every `k`.
+- Average power per chip, linear (primary):
+  - Whole step: A 297 / 361 (334) / 408 (361); B 261 / 264 (246) /
+    265 (238).
+  - PuD phases: A 272 / 471 (375) / 869 (582); B 212 / 217 (183) /
+    218 (167).
+- Speed-up vs processor-only: A 0.57 / 0.73 / 0.86; B 0.48 at every `k`.
+- Tokens/s per channel: A 3,476 / 4,457 / 5,188; B 2,904 / 2,933 / 2,935.
+
+(4,1), same columns (A then B):
+- PuD-phase GFLOPS: 24.9 / 49.6 / 99.3 vs 17.1 / 17.4 / 17.4.
+- Step: 5,654 / 4,308 / 3,632 vs 6,874 / 6,808 / 6,804 µs; e2e GFLOPS
+  11.9 / 15.6 / 18.5 vs 9.8 / 9.9 / 9.9.
+- PuD tFAW peak per chip: 332 / 601 / 1,135 vs 326 / 360 / 349.
+- Average active subarrays: 13.89 / 27.72 / 55.43 vs 9.56 / 9.73 / 9.74.
+- U: 86.8 / 86.6 / 86.6% vs 59.8 / 30.4 / 15.2%.
+- Write 1,846 µs, readback 460 µs.
+
+Figures: `fig/e2e-gemv-2x2.{svg,png}`, `fig/e2e-gemv-4x1.{svg,png}`.
+Data: `data/e2e-gemv.csv` (all columns, per chip and per DIMM),
+`data/e2e-gemv-norefresh.csv`. Script: `e2e_gemv.py` (`run`, `analyze`,
+`figure`).
+
+### 27.2 Closed form vs simulation
+
+- Program mix:
+  - With d_s = d_c and u_s = u_c, the Score and Context programs have
+    identical primitive sequences (3,934 per row-set for (2,2); 5,265 for
+    (4,1)).
+  - Isolated T_p = 66.9 CK (2,2) / 66.7 CK (4,1); c = 3.48 / 3.45 commands
+    per primitive.
+  - N* = 4·T_p/tFAW = **10.29 / 10.27**. Score vs Context differ by
+    < 0.6% in N_avg.
+- Case B:
+  - Refresh on: 9.57 / 9.75 / 9.76 at `k` = 1 / 2 / 4, i.e. 5.5–7.6% below
+    N*.
+  - NoRefresh: 10.09 / 10.28 / 10.28, i.e. 0.1% below N* at `k` = 2, 4 and
+    2.0% at `k` = 1, as in the synthetic §23 (10.31 vs 10.5).
+  - The residual gap is refresh: REFab blocks the rank for tRFC = 433 CK
+    every tREFI.
+- Case A:
+  - Prediction min(16k, k·T_p/c) = 16k (the bus cap k·T_p/c = 19.2k is
+    above 16k).
+  - Simulation: 86.6% (refresh on) / 90.6% (NoRefresh).
+  - The synthetic 16-Bank result is 89.7% productive. As there, the bus cap
+    is soft: bus utilisation in the PuD phases is 0.72. Refresh adds about 4
+    points.
+- Time-based vs productive N_eff:
+  - A: +3.7% (primitives stretched by bus contention, as in §22);
+  - B: < 1%.
+
+### 27.3 What the e2e result shows
+
+- **Throughput.** Under B the PuD phases run at ≈ 9.6–9.8 active subarrays
+  whatever `k` is. PuD-phase GFLOPS is flat (22.9 → 23.3), and SALP buys
+  nothing. Under A PuD-phase throughput scales ~linearly with `k`
+  (33 → 66 → 132 GFLOPS).
+- **End to end, the effect is diluted** by the `k`-independent transfers and
+  host time (2,576 µs of the step for (2,2)):
+  - A step falls 4.60 → 3.08 ms;
+  - B stays at 5.45–5.51 ms;
+  - at `k = 4`, B is 1.77x slower than A;
+  - whole-step U is only 14–38% even in A.
+  - Neither case beats the processor-only baseline (2.64 ms) at this load.
+- **Peak power.**
+  - B caps the PuD-phase tFAW peak at ≈ 326–361 mW/chip at every `k`, close
+    to the IDD7 envelope (313.6). A reaches 1,139 mW/chip at `k = 4`
+    (3.6x IDD7).
+  - At `k = 1` B barely lowers the peak (332 → 326), as in §23.2: it limits
+    the rate, not the four-primitive burst.
+  - The whole-step peak under B (and under A at `k = 1`) is set by the
+    transfer phases (590 mW/chip; WR/RD with I/O), not by PuD.
+
+**Where e2e differs from the synthetic prediction, and why.**
+- (1) **Refresh**: −4 points of U in A, and −5% of N_eff in B (synthetic
+  was NoRefresh).
+- (2) **Transfers sharing the bus**: none inside PuD phases (phases are
+  serial in this plan); their effect is dilution of step-level metrics, and
+  their ACTs set the step peak.
+- (3) **Primitive mix**: Score = Context here, and T_p = 66.9 CK vs 68.3
+  for the synthetic `score` program (a different (d,u) row-set). N* is
+  10.29, not 10.5.
+- (4) The first PuD Request of each Bank issues a PREpb closing the row the
+  preceding WR phase left open. This is not a primitive and is excluded
+  from the primitive intervals.
+
+**Limits.**
+- DDR4-2400R 8Gb x8, 1,024-row subarrays (64 per Bank); the 512-row
+  geometry is out of scope.
+- Refresh on (NoRefresh sensitivity given).
+- Lockstep `k`-subarray commands assumed legal.
+- No measured current: peaks are from the IDD-based spreading model (E §6).
+- `k`-energy rule is an assumption (linear reference, primary in
+  parentheses).
+- One channel simulated, system = x C_sys.
+- Case B charges each primitive at its first command (§26).
+- Host model is the calibrated phase5-3 model.

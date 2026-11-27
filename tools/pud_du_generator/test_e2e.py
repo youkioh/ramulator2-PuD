@@ -3,7 +3,7 @@ import math
 
 import pytest
 
-from tools.pud_du_generator import e2e, host_model, metrics
+from tools.pud_du_generator import e2e, host_model, metrics, simulate
 from tools.pud_du_generator.shapes import SHAPES
 from tools.pud_du_generator.simulate import workload_for
 
@@ -460,3 +460,40 @@ def test_sensitivity_options_leave_default_configs_unchanged():
         e2e.make_config("llama3.1-8b", controller=dict(nRCD=1))
     with pytest.raises(ValueError):
         e2e.make_config("llama3.1-8b", controller=dict(pud_salp_local_edge_penalty=-1))
+
+
+def test_activation_window_controller_options():
+    a = e2e.make_config("gpt3-6.7b")
+    b = e2e.make_config("gpt3-6.7b", controller=dict(pud_activation_window="exempt", pud_activation_k_exponent=1,
+                                                     pud_activation_weights="1,1,1,1,0,0"))
+    assert a == b and "controller" not in b and e2e.config_key(a) == e2e.config_key(b)
+    c = e2e.make_config("gpt3-6.7b", controller=dict(pud_activation_window="primitive_strict"))
+    assert c["controller"] == {"pud_activation_window": "primitive_strict"}
+    d = e2e.make_config("gpt3-6.7b", controller=dict(pud_activation_window="primitive", pud_activation_k_exponent=0.5))
+    assert d["controller"] == {"pud_activation_window": "primitive", "pud_activation_k_exponent": 0.5}
+    assert len({e2e.config_key(x) for x in (a, c, d)}) == 3
+    with pytest.raises(ValueError):
+        e2e.make_config("gpt3-6.7b", controller=dict(pud_activation_window=""))
+    with pytest.raises(ValueError):
+        e2e.make_config("gpt3-6.7b", controller=dict(pud_activation_k_exponent=-1))
+    # The override reaches the controller configuration of the simulation.
+    workload = e2e.build_workload(e2e.make_config("gpt3-6.7b", L=64, n_inst=1, du=(1, 1)))
+    _, memory, _ = simulate.simulation_config("t.pud", workload.layout, controller_params=c["controller"])
+    assert memory["controllers"][0]["pud_activation_window"] == "primitive_strict"
+
+
+def test_activation_window_strict_e2e_is_tfaw_bound(tmp_path):
+    """Case B (primitive_strict) never starts more than four subarray-primitives per tFAW window."""
+    import numpy as np
+    from experiments.pud_peak_power import windows as W
+    config = e2e.make_config("gpt3-6.7b", L=64, n_inst=128, du=(1, 1), k=1, refresh=False,
+                             controller=dict(pud_activation_window="primitive_strict"))
+    workload = e2e.build_workload(config)
+    assert len({rs.flat_bank for rs in workload.layout.row_sets}) == 16
+    out = tmp_path / "sim"
+    simulate.run(workload, out, host_cycles={}, refresh=False, command_trace=True,
+                 controller_params=config["controller"])
+    starts = np.array(sorted(clk for clk, cmd, _, _, typ in W.load_trace(out / "commands.csv.ch0")
+                             if cmd in ("ACT_PUD_OC", "ACT_PUD_S_OC")))
+    assert len(starts) > 8
+    assert max(np.searchsorted(starts, s + 26, side="left") - i for i, s in enumerate(starts)) <= 4

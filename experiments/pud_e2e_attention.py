@@ -72,6 +72,11 @@ def parser():
                    help="WR/RD record order per Bank chain (sensitivity; default instance)")
     p.add_argument("--salp-penalty", type=int, default=0, metavar="CK",
                    help="pud_salp_local_edge_penalty for k > 1 requests (sensitivity; default 0)")
+    p.add_argument("--activation-window", default="exempt", metavar="MODE",
+                   help="controller pud_activation_window (default exempt; e.g. primitive_strict = "
+                        "tFAW applied to PuD primitives, peak-power report §21 Case B)")
+    p.add_argument("--activation-k-exponent", type=float, default=1.0, metavar="ALPHA",
+                   help="controller pud_activation_k_exponent (default 1: a k-subarray primitive counts k)")
     p.add_argument("--L", type=int, help="scaled-down context length")
     p.add_argument("--G", type=int, help="scaled-down queries per KV head")
     p.add_argument("--n-inst", type=int, help="scaled-down instances per channel")
@@ -101,7 +106,9 @@ def _configs(args):
                 L=args.L, G=args.G, n_inst=args.n_inst, host=dict(args.host_param),
                 energy=dict(args.energy_param), trace_window_ck=args.trace_window_ck,
                 transfer_order=args.transfer_order,
-                controller=dict(pud_salp_local_edge_penalty=args.salp_penalty))
+                controller=dict(pud_salp_local_edge_penalty=args.salp_penalty,
+                                pud_activation_window=args.activation_window,
+                                pud_activation_k_exponent=args.activation_k_exponent))
             e2e.build_workload(config)
         except LayoutError as error:
             yield du, k, None, str(error)

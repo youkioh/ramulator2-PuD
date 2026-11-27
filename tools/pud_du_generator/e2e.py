@@ -42,7 +42,23 @@ TRACE_WINDOW_CK_DEFAULT = 256  # [P] energy window trace for per-phase attributi
 BASELINES = ("none", "analytical", "simulated")
 MAX_OVERLAP_PASSES = 4  # host_overlap = "max": simulate until the injected HOST cycles are consistent
 # Controller parameters a configuration may set (sensitivity only; W §5 seam).
-CONTROLLER_PARAMS = {"pud_salp_local_edge_penalty": 0}
+CONTROLLER_PARAMS = {"pud_salp_local_edge_penalty": 0,
+                     # PuD activation-window accounting (controller_base.cpp; peak-power report §21)
+                     "pud_activation_window": "exempt", "pud_activation_weights": "1,1,1,1,0,0",
+                     "pud_activation_k_exponent": 1.0}
+
+
+def _controller_value(param, value):
+    """Type-check one controller override against its default's type."""
+    default = CONTROLLER_PARAMS[param]
+    if isinstance(default, str):
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"{param} must be a nonempty string")
+        return value
+    value = type(default)(value)
+    if value < 0:
+        raise ValueError(f"{param} must be nonnegative")
+    return value
 
 
 # ---- configuration -------------------------------------------------------------
@@ -81,12 +97,10 @@ def make_config(shape, fmt="fp8-e4m3", du=(4, 8), k=1, *, arith_variant="l0", op
         raise ValueError("B*H_kv must be divisible by C_sys")
     sizes = dict(L=dims["L"] if L is None else L, G=dims["G"] if G is None else G,
                  n_inst=total // params["c_sys"] if n_inst is None else n_inst)
-    controller = {param: int(value) for param, value in (controller or {}).items()}
-    for param, value in controller.items():
+    for param in controller or {}:
         if param not in CONTROLLER_PARAMS:
             raise KeyError(f"unknown controller parameter {param!r}")
-        if value < 0:
-            raise ValueError(f"{param} must be nonnegative")
+    controller = {param: _controller_value(param, value) for param, value in (controller or {}).items()}
     controller = {n: v for n, v in controller.items() if v != CONTROLLER_PARAMS[n]}
     optional = {}
     if transfer_order != "instance":
@@ -670,6 +684,10 @@ def flat_row(result):
                row_set_count=result["manifest"]["row_set_count"],
                sequential_row_sets_per_bank=result["manifest"]["sequential_row_sets_per_bank"],
                host_adds=result["manifest"]["host_adds"]["total"])
+    # Activation-window overrides appear only when set (default rows unchanged).
+    for param in ("pud_activation_window", "pud_activation_weights", "pud_activation_k_exponent"):
+        if param in c.get("controller", {}):
+            row[param] = c["controller"][param]
     for section in ("latency", "throughput", "energy_nj", "flops_per_j", "power", "bus", "data_movement",
                     "cross_check", "comparison"):
         _flatten(section, result.get(section), row)
