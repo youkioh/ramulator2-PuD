@@ -36,15 +36,20 @@ def load_trace(path):
     return rows
 
 
+PUD_GROUPS = {"ACT_PUD": "wordline", "ACT_PUD_OC": "wordline", "ACT_PUD_S": "sense", "ACT_PUD_S_OC": "sense",
+              "N": "n", "PREpb_PUD": "pre"}
+
+
 def reconstruct(trace_rows, record, k=1, cycles=None, wordline=0.22, n_fraction=0.88, periphery=0.496,
-                oc_fraction=0.0, shared_roles=None):
+                oc_fraction=0.0, shared_roles=None, split=False):
     """Per-cycle energy (nJ per cycle per DIMM) of each component, as numpy arrays.
 
     ``pud`` uses the plugin's primary rule E*(periphery + (1-periphery)*k) for
     every PuD role; ``pud_upper`` the linear rule E*k. ``shared_roles`` (a set
     of roles) adds the offline-only ``pud_sense`` series, which applies the
     periphery share to the E_ACT part of those roles only and E*k elsewhere
-    (sensitivity rule, not a plugin rule).
+    (sensitivity rule, not a plugin rule). ``split`` adds ``pud_upper_<group>``
+    (wordline, sense, n, pre: the linear-rule PuD energy by command group).
     """
     d = {name: v["value"] for name, v in record["derived"].items()}
     chips = record["chips"]
@@ -60,6 +65,9 @@ def reconstruct(trace_rows, record, k=1, cycles=None, wordline=0.22, n_fraction=
     diff = {c: np.zeros(span + 1) for c in COMPONENTS if c != "bg"}
     if shared_roles is not None:
         diff["pud_sense"] = np.zeros(span + 1)
+    if split:
+        for g in set(PUD_GROUPS.values()):
+            diff[f"pud_upper_{g}"] = np.zeros(span + 1)
 
     def add(comp, start, interval, energy):
         r = energy / interval
@@ -124,6 +132,8 @@ def reconstruct(trace_rows, record, k=1, cycles=None, wordline=0.22, n_fraction=
             interval = nRP if role == "PREpb_PUD" else PUD_TIMING_CK[PUD_INTERVAL[role]]
             add("pud", clk, interval, chips * e_pud[role] * prim)
             add("pud_upper", clk, interval, chips * e_pud[role] * k)
+            if split:
+                add(f"pud_upper_{PUD_GROUPS[role]}", clk, interval, chips * e_pud[role] * k)
             if shared_roles is not None:
                 e = chips * e_pud[role] * k
                 if role in shared_roles:

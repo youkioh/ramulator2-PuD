@@ -2801,3 +2801,236 @@ and in brackets against 16·k. Same FLOPs at every `k`
     since the tFAW cap does not depend on Bank count once Banks·k ≥ N\*.
 - **Not run for the slide layouts:** NoRefresh sensitivity (the refresh gap
   is inferred from (2,2), §27.2).
+
+## 28. Power over time, and what finer timing of activations could buy
+
+**Direct answers.**
+
+**(i) If the constraint is the tFAW count rule** (≤ 4 subarray-primitive
+starts per rolling tFAW):
+- Re-timing **cannot add throughput**. The sustained rate is fixed at 4
+  starts per 26 CK, i.e. N\* = 4·T_p/tFAW ≈ 10.2 active subarrays,
+  whatever the start pattern.
+- Evenly spaced starts only flatten the profile, and only slightly:
+  - `k = 1`: tFAW-window peak −4%, 1-cycle peak −6% (at −3%
+    throughput);
+  - `k = 2`: −2% / −2%;
+  - `k = 4`: 0%. A weight-4 start fills the window, so the ledger already
+    spaces quads one per tFAW.
+
+**(ii) If the constraint is a power cap** (tFAW-window power per chip ≤ cap,
+ideal staggering):
+- Bound: P_base + N·p_sub ≤ P_cap, with P_base = 67.7 mW/chip and
+  p_sub = 13.7–14.2 mW per active subarray (linear rule).
+- At the IDD7 line (313.6 mW/chip) this allows **N ≈ 17.4–17.9**
+  (linear) or 23–27 (primary, `k` = 2, 4) active subarrays, against 9.6–9.7
+  for Case B.
+- An offline greedy power-cap scheduler reaches 14.3 / 14.6 / 15.0 (linear)
+  and 14.3 / 19.7 / 23.2 (primary) at `k` = 1 / 2 / 4. That is +45–54%
+  (linear) and up to +140% (primary, `k = 4`) over the count rule.
+- In PuD-phase GFLOPS, (4,8): about **25.6 / 26.1 / 26.8 against 17.1–17.4**
+  (linear).
+- So under a power cap, finer staggering does buy throughput at the same
+  peak. Under the count rule it does not.
+- Which constraint is the real one (a count, a short-window power, or an
+  instantaneous current limit) is exactly what no available source
+  measures (§17).
+
+### 28.1 Power versus time (Part 1)
+
+**Method.**
+- Runs: (4,8), B = 128 and B = 64, Case A / B, `k` = 1, 2, 4, 16 Banks.
+- Each run was re-simulated with the command recorder and reconstructed
+  offline per cycle (`windows.reconstruct`, validated against the plugin's
+  peaks). The new `split` option separates PuD energy into wordline raise
+  (`ACT_PUD`, `ACT_PUD_OC`), sensing activation (`ACT_PUD_S`,
+  `ACT_PUD_S_OC`), `N` and precharge.
+- **The per-cycle shape is the model's uniform spreading of each command's
+  energy over its interval (E §6), not a measured current waveform.**
+- Linear `k` rule unless marked; per chip = DIMM ÷ 8.
+
+**Figures.**
+- `fig/power-time-zoom-4x8.{svg,png}` and
+  `fig/power-time-zoom-4x8-B64.{svg,png}`: a refresh-free 1 µs stretch of
+  the Score PuD phase, starting at mid-phase. Shows 1-cycle stacked
+  components, the tFAW moving average, the IDD7 line ("Max. operating power
+  (IDD7)") and primitive starts.
+- `fig/power-time-step-4x8.{svg,png}` and
+  `fig/power-time-step-4x8-B64.{svg,png}`: the whole step as 1 µs block
+  means, stacked components, phases labelled.
+- Data: `data/power-time-stats.csv`.
+
+**What the figures show.**
+- Case A `k = 2`: a strongly periodic pattern with a period of about 55–60 ns,
+  about one primitive duration. The 16 Banks fall
+  into lockstep, so their sensing and precharge phases coincide.
+- Case B: a flat band around 200–250 mW/chip.
+- In the whole step, the write and readback phases reach 410–460 mW/chip on
+  a 1 µs mean, above the IDD7 line. This is I/O-dominated (11.3 pJ/bit
+  model constant) and the same in A and B.
+
+**Burstiness of the PuD phases**, B = 128, mW per chip, linear rule (primary
+in parentheses where different). The last two columns are the fraction of
+tFAW windows below 50% / 80% of the peak window.
+
+| `k` | Case | mean | tFAW-window peak | 1-cycle peak | peak/mean (tFAW, 1-cycle) | < 50% / < 80% of peak |
+| ---: | --- | ---: | ---: | ---: | --- | --- |
+| 1 | A | 273 | 339 | 424 | 1.24, 1.55 | 0.3% / 45% |
+| 1 | B | 212 | 326 | 378 | 1.54, 1.79 | 0.7% / 95% |
+| 2 | A | 473 (377) | 618 (483) | 774 (600) | 1.31, 1.64 | 5.1% / 59% |
+| 2 | B | 216 (183) | 368 (306) | 464 (366) | 1.70, 2.14 | 1.9% / 95% |
+| 4 | A | 874 (585) | 1,175 (771) | 1,459 (946) | 1.34, 1.67 | 5.1% / 64% |
+| 4 | B | 217 (167) | 349 (306) | 401 (362) | 1.61, 1.84 | 0.7% / 92% |
+
+- B = 64 is the same within 2%, except at `k = 4`, where only 8 Banks are
+  active: A mean 509 (352), peak 738 (492).
+- Case B is not "bursty" in the sense of idle gaps: < 2% of windows are
+  below half the peak.
+- But its peak is rare. 92–95% of windows are below 80% of the peak, and
+  the peak/mean ratio is 1.5–1.7 (A: 1.2–1.3).
+- So under the count rule the headline tFAW peak is set by occasional
+  coincidences, about 50–70% above the mean, not by the typical window.
+
+### 28.2 Re-timing under the count rule (i)
+
+**Method (offline).**
+- Segment: per Bank, primitives 300–1,499 of the Score phase of the Case B
+  trace (19,200 primitives).
+- Each primitive keeps its simulated command offsets and energy (template,
+  including the SALP background extra).
+- Re-timed with:
+  - Banks serial (next start ≥ previous PRE + tRP);
+  - one command per cycle on the bus;
+  - refresh ignored;
+  - event-driven greedy, trying ready Banks in simulated order.
+- Schedules:
+  - `asap`: the count rule as in Case B (weight-`k` start if live weight
+    + `k` ≤ 4);
+  - `even`: the same plus consecutive starts ≥ `k`·tFAW/4 apart.
+- The seam cannot express spacing = tFAW/4. Its `-rrd` variants space by
+  tRRD_S/L = 4/6 CK, and only between different Banks. So this comparison
+  is **offline**.
+- `data/power-time-retime.csv`.
+
+| `k` | schedule | N (active subarrays) | tFAW-window peak mW/chip | 1-cycle peak | mean |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | as simulated (with refresh stalls) | 9.48 | 326 | 371 | 198 |
+| 1 | asap (count rule) | 9.87 | 293 | 333 | 203 |
+| 1 | even (count rule) | 9.56 | 280 | 312 | 199 |
+| 2 | asap | 10.08 | 348 | 405 | 209 |
+| 2 | even | 10.09 | 342 | 397 | 209 |
+| 4 | asap = even | 10.11 | 349 | 383 | 211 |
+
+- Re-timing cannot exceed the count-rule bound 4·T_p/tFAW = 10.2 (T_p =
+  65.8–66.2 CK here): asap reaches 97–99% of it.
+- Why even spacing gains so little:
+  - A primitive lasts about 66 CK ≈ 2.5 tFAW, so about 10 primitives
+    overlap at any time and their internal sensing/`N`/precharge
+    sub-phases set the short-window peak.
+  - Spacing starts does not separate those sub-phases.
+  - At `k = 4` the rule already allows exactly one start per tFAW.
+- As simulated, Case B's peak (326 at `k = 1`) is 11% above the
+  refresh-free asap schedule (293). The extra appears around refresh,
+  where Banks resume together.
+
+### 28.3 Power cap (ii): bound, offline scheduler, mechanisms
+
+**Bound under ideal staggering** (tFAW-window power constant at its
+average).
+- P_cap ≥ P_base + N·p_sub, with:
+  - P_base = P_ACT_STBY = 67.7 mW/chip; refresh, about 12 mW/chip on
+    average in PuD phases, is excluded;
+  - p_sub = (energy per subarray-primitive) ÷ T_p, measured from the
+    segment's templates, including the SALP background extra.
+- Energy per subarray-primitive, nJ per DIMM:
+  - linear: 6.06 / 6.16 / 6.21 at `k` = 1 / 2 / 4;
+  - primary: 6.06 / 4.66 / 3.95.
+- p_sub: linear 13.7 / 14.1 / 14.2 mW/chip; primary 13.7 / 10.6 / 9.0.
+
+**Offline power-cap scheduler.**
+- Same segment and constraints as §28.2, without the count rule.
+- Every rolling tFAW window's energy ≤ cap (greedy; feasibility checked
+  against the per-cycle energy array).
+- Caps: IDD7 (313.6 mW/chip) and Case B's own (asap) peak at that `k`.
+
+| `k` | cap | rule | N bound | N scheduler | U vs 16·k | PuD-phase GFLOPS (4,8) | vs Case B (9.6–9.7; 17.1–17.4 GFLOPS) | vs Case A (14.0 / 27.9 / 55.7; 25.1 / 49.9 / 99.8 GFLOPS) |
+| ---: | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
+| 1 | IDD7 | both | 17.9 (> 16 provisioned) | 14.3 | 89% | 25.6 | +50% | = A (A's mean 273 < cap) |
+| 2 | IDD7 | linear | 17.5 | 14.6 | 46% | 26.1 | +50% | 52% of A |
+| 2 | IDD7 | primary | 23.2 | 19.7 | 62% | 35.2 | +102% | 71% of A |
+| 4 | IDD7 | linear | 17.4 | 15.0 | 23% | 26.8 | +54% | 27% of A |
+| 4 | IDD7 | primary | 27.3 | 23.2 | 36% | 41.5 | +138% | 42% of A |
+| 1 | B's peak (293) | both | 16.4 | 13.8 | 86% | 24.6 | +44% | 98% of A |
+| 2 | B's peak (348 lin. / 280 prim.) | lin. / prim. | 20.0 / 20.0 | 16.7 / 16.7 | 52% | 29.9 | +72% | 60% of A |
+| 4 | B's peak (349 lin. / 247 prim.) | lin. / prim. | 19.9 / 19.9 | 16.8 / 16.8 | 26% | 30.1 | +73% | 30% of A |
+
+- GFLOPS = Case B's PuD-phase GFLOPS x N / N_B (same programs).
+- Refresh would lower all re-timed values by about 5% (§27.2).
+- The scheduler reaches 82–86% of the bound. The rest is lost to the
+  command bus (≈ 0.75 commands/CK at N ≈ 14–15), Bank seriality and
+  greedy packing.
+- **A JEDEC-equivalent cap** (the tFAW envelope, 4·E per tFAW + P_ACT_STBY
+  = 172.5 mW/chip) allows only N = 7.4–7.6 (linear) or 7.6–11.6
+  (primary). That is less than the count rule's 10.2: a PuD primitive costs
+  1.3 full-ACT energies (linear) and lasts 2.5 tFAW.
+
+**Where Case A already sits at or under the IDD7 cap** (synthetic §23 grid,
+Score, linear rule):
+- As simulated (tFAW-window peak ≤ 313.6): Banks·k ≤ 8.
+  - 2x4: 255 mW/chip; 4x2: 253; 8x1: 229.
+  - 4x4 (442), 8x2 (393) and 16x1 (335) exceed it.
+- With ideal staggering (mean ≤ cap): Banks·k ≤ 16 (4x4: 295, 8x2: 296,
+  16x1: 271).
+- Primary rule: 4x4 (305) and 8x2 (313) are under the cap as simulated.
+- In the e2e runs Case A's PuD-phase mean is 273 / 473 / 874 mW/chip at
+  `k` = 1 / 2 / 4. So only `k = 1` fits under IDD7 by staggering alone.
+
+**Mechanisms that could realise the power-cap rate, and what each needs.**
+1. **Stagger primitive starts across Banks** (what the offline scheduler
+   does).
+   - Needs a controller admission rule on a rolling energy (or token)
+     budget instead of a start count. The `token` ledger is the nearest
+     existing seam, but it charges per command and quantises per window
+     (§23.3).
+   - Gains +45–55% (linear) at `k` ≥ 2, and lets `k = 1` run at Case A's
+     rate.
+2. **Time-offset activations of different subarrays in one Bank**
+   (SALP/MASA style) instead of PAGE-style lockstep `k`.
+   - This simulator executes one PuD Request per Bank at a time (§25), so it
+     needs:
+     - several in-flight PuD Requests per Bank on disjoint subarrays;
+     - per-subarray state and timing;
+     - row-buffer/global-bitline arbitration for movement.
+   - The power benefit is only the de-coincidence of sensing onsets. At the
+     same total rate the window energy is the same, so under a window-power
+     cap it buys staggering within a Bank, not a higher bound.
+   - It does remove the lockstep onset that a strict count reading forbids
+     (§24).
+3. **Interleave sub-phases** so that heavy sub-phases (sensing activation
+   ≈ E_ACT; `N` 0.88·E) of different primitives do not coincide, while
+   light ones (wordline raise 0.22·E; precharge) overlap.
+   - This lowers the 1-cycle and sub-tFAW peaks. It does not raise the
+     tFAW-window bound, which depends only on energy per window.
+   - Needs sub-phase-aware issue: the scheduler would have to look inside
+     primitives, which the controller already sequences (it issues each
+     occurrence).
+4. **Lower energy per primitive** raises the bound proportionally
+   (N_max ∝ 1/p_sub). Examples: fewer sensing commands per operation, a
+   cheaper `N`, or partial-row/mat activation as in Chatterjee.
+   - The primary `k` rule already models a shared periphery. Its bound is
+     +33% (`k = 2`) / +57% (`k = 4`) above linear at IDD7.
+
+**Which answer depends on which assumption.**
+- "No additional throughput, only a flatter profile" holds if the true limit
+  is the tFAW count.
+- "+45–55% (linear) / up to +140% (primary) at the same tFAW-window peak"
+  holds if the limit is a short-window power cap at IDD7 or at Case B's own
+  peak, with ideal or greedy staggering.
+- If the limit is an instantaneous current (onset coincidence), only the
+  1-cycle/sub-phase picture matters. There the power-cap scheduler's 1-cycle
+  peaks (383–505 mW/chip) exceed Case B's (333–405).
+- No available source measures which of these is the real limit (§17, §20).
+- **Unverified / not modelled:**
+  - The offline re-timing ignores refresh, and it ignores timing interactions
+    between primitives of different Banks other than bus slots.
+  - The energy templates are the plugin's uniform-spreading model.
