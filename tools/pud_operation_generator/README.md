@@ -536,6 +536,7 @@ mode (`dot="fused"`, `tools/pud_du_generator`).
 | `widening.py`, `widening_fp8.py` | Accumulator widths and the hand-written Builder versions of the same operations (kept for comparison). |
 | `widening_fp32.py` | Chained binary32 accumulation with the existing `l4-gradual` adder (comparison only; about 7x slower). |
 | `widening_report.py` | Cost tables. |
+| `nvfp4_reference.py`, `nvfp4_dot.py`, `nvfp4_report.py` | Exploratory NVFP4 fused dot product as Blackwell Tensor Cores compute it (MMA-Sim GST-FDPA): exact reference, circuits for the baseline pipeline (`nvfp4_block_dot`, `nvfp4_scaled_block`, `nvfp4_gst_fdpa`), and their cost table next to the INT8/FP8 fused operations (`python3 -m tools.pud_operation_generator.nvfp4_report`). Not an accepted modeling decision. |
 
 ```python
 from tools.pud_operation_generator import majgraph as mg

@@ -157,6 +157,7 @@ def rewrite(graph, outputs):
     """Stage 2: node reduction and MAJ5 substitution. Returns (new graph, new outputs)."""
     cuts = _cuts(graph)
     new = Graph()
+    new.origin = [0]        # new node -> the original node whose rewrite created it
     mapped = {0: CONST0}
 
     carry_polarity = {}     # leaf set -> input polarities of the MAJ3 found over it
@@ -177,6 +178,7 @@ def rewrite(graph, outputs):
     for node, record in enumerate(graph.nodes[1:], start=1):
         if record[0] == "in":
             mapped[node] = new.input(record[1])
+            new.origin.append(node)
             continue
         candidates = [(leaves, table) for leaves, table in cuts[node].items() if leaves != (node,)]
         choice = None
@@ -210,6 +212,7 @@ def rewrite(graph, outputs):
         if choice is None:
             choice = new.maj(*(mapped[lit >> 1] ^ (lit & 1) for lit in record[1]))
         mapped[node] = choice
+        new.origin.extend([node] * (len(new.nodes) - len(new.origin)))
     return new, [mapped[lit >> 1] ^ (lit & 1) for lit in outputs]
 
 
@@ -340,17 +343,20 @@ def int_add(width, out_width, *, signed=True):
 
 
 def multiply_bits(graph, a, b, *, signed=False):
-    """Column-compression multiplier (same column order as ``integer._build_multiply``)."""
-    width = len(a)
-    if len(b) != width:
+    """Column-compression multiplier (same column order as ``integer._build_multiply``).
+
+    Unsigned operands may have different widths (``len(a) + len(b)`` result bits).
+    """
+    width, other = len(a), len(b)
+    if signed and other != width:
         raise ValueError("equal operand widths required")
-    columns = [[] for _ in range(2 * width + 1)]
+    columns = [[] for _ in range(width + other + 1)]
     result = []
-    for bit in range(2 * width):
+    for bit in range(width + other):
         incoming = columns[bit]
         column = []
         for i in range(width):
-            if 0 <= bit - i < width:
+            if 0 <= bit - i < other:
                 term = graph.AND(a[i], b[bit - i])
                 if signed and ((i == width - 1) != (bit - i == width - 1)):
                     term = graph.NOT(term)
