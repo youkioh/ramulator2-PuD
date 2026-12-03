@@ -92,7 +92,7 @@ class ReferenceTests(unittest.TestCase):
         self.assertEqual(ref.exact_rne_fp32(*ref.worked_example()), 0x47800003)
         self.assertEqual(ref.gst_fdpa(*ref.worked_example(alpha0=0x24, a16=0x9)), 0x47800003)
 
-    def test_decoders(self):
+    def test_fixed_point_conversions(self):
         values = [Fraction(ref.e2m1_fixed(n), 2) for n in NIBBLES]
         self.assertEqual(values[:8], [0, Fraction(1, 2), 1, Fraction(3, 2), 2, 3, 4, 6])
         self.assertEqual(values[8:], [-v for v in values[:8]])

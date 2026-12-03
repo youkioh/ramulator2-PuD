@@ -10,7 +10,7 @@ MMA-Sim's ``gst_fdpa`` / ``truncated_fused_sum`` / ``ldexp_and_normalize`` /
 that code is used only as a specification, not imported.
 
 Step 1 (per group ``g`` of 16 pairs)
-    ``p_g = sum_k a_k * b_k`` exactly. E2M1 decode (OCP MX v1.0, section 5.3,
+    ``p_g = sum_k a_k * b_k`` exactly. E2M1 value (OCP MX v1.0, section 5.3,
     Table 5): values 0, 0.5, 1, 1.5, 2, 3, 4, 6 with a sign; exponent field 0
     is subnormal; no Inf/NaN. Integer form as in the ACE v2
     ``fp4_e2m1_to_fixpoint`` pseudocode: ``mag = mant if exp == 0 else
