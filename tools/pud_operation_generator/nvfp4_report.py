@@ -8,6 +8,11 @@ isolated latencies of the primitives of one column
 (``fp8_corrected_report.primitive_latency_ns``: continuous-time PRADA values,
 RowCopy/NOT_COPY + 4 ns per destination beyond the first); all columns of a
 row execute the same sequence at once. It is not a simulator run.
+
+The NVFP4 stage and category tables attribute each primitive to the graph node
+it was emitted for, and that node to the stage and the step (with its category,
+``nvfp4_dot.CATEGORIES``) that first created it; a rewritten node takes the
+attribution of the original node whose rewrite created it.
 """
 
 from collections import Counter
@@ -69,6 +74,38 @@ def operations():
         yield "INT8->INT32", d, mg.int8_dot_product(d)
     for d in (16, 32, 64):
         yield "E4M3->FP32", d, mg.fp8_dot_product(E4M3, d)
+
+
+def attributed_cost(describe, tagger, last_stage):
+    """Primitives and time keyed by (stage, category, part) of the graph node each
+    primitive was emitted for (``Tagger``; rewritten nodes via ``new.origin``).
+
+    Primitives emitted for no node (the final output copies) get ``last_stage``
+    and the category ``output copy``. A NOT that makes a shared inverted value
+    is charged to the first node using it (``emit``)."""
+    builder, graph, outputs, new, new_outputs = compile_tagged(describe)
+    tagger(graph, last_stage)
+
+    def key(name):
+        if name.startswith("node "):
+            node = new.origin[int(name[5:])]
+            return (tagger.tags[node],) + tagger.parts[node]
+        return last_stage, "output copy", "output copy"
+
+    lowered = lower_to_physical(builder, make_default_physical_layout(builder, 8192))
+    counts, time = Counter(), Counter()
+    for p in lowered.primitives:
+        k = key(p.stage)
+        counts[k] += 1
+        time[k] += primitive_latency_ns(p.opcode, len(p.physical_rows))
+    return counts, time
+
+
+def category_variants():
+    yield "NVFP4 V1 block dot", 16, lambda t: nd.nvfp4_block_dot(16, t), "block sums"
+    yield "NVFP4 V2 scaled block", 16, lambda t: nd.nvfp4_scaled_block(16, t), "scale multiply/exp add"
+    for length in (16, 32, 64):
+        yield "NVFP4 V3 GST-FDPA", length, lambda t, n=length: nd.nvfp4_gst_fdpa(n, t), "normalize/RZ"
 
 
 def stage_breakdown(length=64):
@@ -144,6 +181,40 @@ def main():
           f"{sum(v for (s, k), v in gates_after.items() if k == 5):>6} "
           + " ".join(f"{sum(c[x] for c in counts.values()):>8}" for x in TYPES)
           + f" {all_prims:>7} {'':>6} {all_time / 1000:>8.1f}")
+
+    variants = []
+    for name, d, factory, last in category_variants():
+        tagger = nd.Tagger()
+        counts, time = attributed_cost(factory(tagger), tagger, last)
+        assert {k[0] for k in counts} <= set(nd.STAGES), "node with no stage"
+        variants.append((name, d, counts, time))
+    copies = any(k[1] == "output copy" for _, _, counts, _ in variants for k in counts)
+    cats = nd.CATEGORIES + (("output copy",) if copies else ())
+    by = lambda table, i, value: sum(v for k, v in table.items() if k[i] == value)
+
+    _, _, counts, time = variants[-1]
+    print("\nNVFP4 V3 L=64 by stage and category (of the step that first created each node; "
+          "see CATEGORIES in nvfp4_dot); primitives / time us")
+    print(f"{'stage':24s} " + " ".join(f"{c:>18}" for c in cats) + f" {'total':>18}")
+    for stage in nd.STAGES + ("total",):
+        row = {k: v for k, v in counts.items() if stage in ("total", k[0])}
+        trow = {k: v for k, v in time.items() if stage in ("total", k[0])}
+        print(f"{stage:24s} " + " ".join(f"{by(row, 1, c):>8} {by(trow, 1, c) / 1000:>9.1f}" for c in cats)
+              + f" {sum(row.values()):>8} {sum(trow.values()) / 1000:>9.1f}")
+
+    print("\nNVFP4 V3 L=64 by step: stage, category, step, primitives, time us, share of the time")
+    total_time = sum(time.values())
+    for key in sorted(counts, key=lambda k: (nd.STAGES.index(k[0]), cats.index(k[1]), -time[k])):
+        print(f"{key[0]:24s} {key[1]:11s} {key[2]:36s} {counts[key]:>7} {time[key] / 1000:>8.1f} "
+              f"{100 * time[key] / total_time:>5.1f}%")
+
+    print("\nNVFP4 by category: primitives, time us, share of the time")
+    print(f"{'operation':22s} {'d/L':>3} " + " ".join(f"{c:>24}" for c in cats) + f" {'total':>16}")
+    for name, d, counts, time in variants:
+        total = sum(time.values())
+        print(f"{name:22s} {d:>3} " + " ".join(
+            f"{by(counts, 1, c):>7} {by(time, 1, c) / 1000:>8.1f} {100 * by(time, 1, c) / total:>5.1f}%"
+            for c in cats) + f" {sum(counts.values()):>7} {total / 1000:>8.1f}")
 
 
 if __name__ == "__main__":

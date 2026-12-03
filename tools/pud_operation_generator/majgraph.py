@@ -403,11 +403,15 @@ def accumulate(acc_width, addend_width, out_width, *, sign_carry=False):
     return describe
 
 
-def fp8_mul_fixed_bits(graph, format_, left, right):
+def fp8_mul_fixed_bits(graph, format_, left, right, mark=None):
     """AMX-FP8 ``convert_fp8_to_int64`` product: (mant_a * mant_b) << (e_count_a + e_count_b),
-    XORed with the sign; the sign is the last bit (see ``widening_fp8``)."""
+    XORed with the sign; the sign is the last bit (see ``widening_fp8``).
+
+    ``mark(step)``, if given, is called after each step with the step's name
+    (for attributing the nodes created so far; the graph is unaffected)."""
     from .widening_fp8 import field_width
 
+    mark = mark or (lambda step: None)
     f, e = format_.fraction_bits, format_.exponent_bits
     operands = []
     for bits in (left, right):
@@ -415,10 +419,14 @@ def fp8_mul_fixed_bits(graph, format_, left, right):
         hidden = exponent[0]
         for bit in exponent[1:]:
             hidden = graph.OR(hidden, bit)
+        mark("hidden bit")
         count = ripple_add(graph, exponent, [hidden] * e)[0]     # exp - 1, or 0 if exp == 0
+        mark("exponent count")
         operands.append((fraction + [hidden], count, sign))
     value = multiply_bits(graph, operands[0][0], operands[1][0])
+    mark("significand product")
     sums, carry = ripple_add(graph, operands[0][1], operands[1][1])
+    mark("exponent sum")
     limit = field_width(format_)
     for k, enable in enumerate(sums + [carry]):
         step = 1 << k
@@ -428,8 +436,11 @@ def fp8_mul_fixed_bits(graph, format_, left, right):
             move = graph.AND(enable, value[i - step]) if i >= step else CONST0
             shifted.append(graph.OR(keep, move))
         value = shifted
+    mark("shift")
     sign = graph.XOR(operands[0][2], operands[1][2])
-    return [graph.XOR(bit, sign) for bit in value] + [sign]
+    result = [graph.XOR(bit, sign) for bit in value] + [sign]
+    mark("sign")
+    return result
 
 
 def fp8_mul_fixed(format_):
