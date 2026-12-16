@@ -13,6 +13,12 @@ The NVFP4 stage and category tables attribute each primitive to the graph node
 it was emitted for, and that node to the stage and the step (with its category,
 ``nvfp4_dot.CATEGORIES``) that first created it; a rewritten node takes the
 attribution of the original node whose rewrite created it.
+
+The last tables apply the same categories to E4M3: the fused dot product
+(``majgraph.fp8_dot_product`` through its ``mark`` hook), and the dot product of
+``tools/pud_du_generator``'s default ``mul-add`` mode (d ``fp8-e4m3-mul`` and
+d-1 serial ``fp8-e4m3-add``, whose primitives are charged by trace index to the
+steps of the ``mark`` hook of ``fp8._build_fp8_mul`` / ``_build_fp8_add``).
 """
 
 from collections import Counter
@@ -135,6 +141,76 @@ def stage_breakdown(length=64):
     return counts, time, gates_before, gates_after
 
 
+# FP8 attribution with the rules of ``nvfp4_dot.CATEGORIES``.
+# Fused (``majgraph.fp8_dot_product``): step of its ``mark`` hook -> (stage, category).
+FP8_DOT_STAGES = ("products", "integer sum", "conversion to binary32")
+FP8_DOT_STEPS = {
+    "inputs": ("inputs", "inputs"),
+    **{step: ("products", category) for step, category in nd.PRODUCT_STEPS.items()},
+    "integer sum": ("integer sum", "arithmetic"),
+    "magnitude": ("conversion to binary32", "sign"),
+    "leading-one search": ("conversion to binary32", "predicate"),
+    "normalization shift": ("conversion to binary32", "select"),
+    "rounding decision": ("conversion to binary32", "predicate"),     # sticky, RndAdd1
+    "rounding increment": ("conversion to binary32", "arithmetic"),
+    "result exponent": ("conversion to binary32", "arithmetic"),
+    "zero-result mask": ("conversion to binary32", "select"),
+}
+# Element-wise MUL/ADD (``fp8._build_fp8_mul`` / ``_build_fp8_add``): step -> category.
+FP8_MUL_STEPS = {
+    "sign XOR": "sign", "significand product": "arithmetic", "fraction selection": "select",
+    "exponent sum": "arithmetic", "bias subtraction": "arithmetic", "overflow flag": "predicate",
+    "exponent clamp": "select", "neither-exponent-zero flag": "predicate",
+    "zero-exponent mask": "select", "all-ones exponent propagation": "select",
+    "output copy": "output copy",
+}
+FP8_ADD_STEPS = {
+    "exponent difference": "predicate", "alignment predicates": "predicate",
+    "alignment selection": "select", "common exponent selection": "select",
+    "operand two's complement": "sign", "significand add": "arithmetic",
+    "sum magnitude": "sign", "leading-bit predicates": "predicate",
+    "fraction selection": "select",
+    "exponent delta selection": "select",   # case_select of constants; the leading-bit position
+    "exponent delta add": "arithmetic", "nonzero flag": "predicate",
+    "zero-result mask": "select", "output copy": "output copy",
+}
+
+
+def fp8_dot_tagged(format_, d, tagger):
+    """``majgraph.fp8_dot_product`` (same graph) with its nodes tagged for ``attributed_cost``."""
+    def mark(graph, step):
+        stage, category = FP8_DOT_STEPS[step]
+        tagger(graph, stage)
+        tagger.mark(graph, category, f"{format_.name.upper()} {step}" if stage == "products" else step)
+    return mg.fp8_dot_product(format_, d, mark)
+
+
+def elementwise_cost(build, format_, steps):
+    """Primitives and time of one element-wise MUL/ADD keyed by (step's category, step).
+
+    Lowered as ``fp8_corrected_report.cost_record`` (default layout); each primitive
+    is charged to the step whose trace range holds its ``original_index``."""
+    from bisect import bisect_right
+
+    ends, names = [], []
+
+    def mark(builder, step):
+        ends.append(len(builder.trace))
+        names.append(step)
+    builder = build(format_, mark)
+    if ends[-1] != len(builder.trace):
+        raise AssertionError("trace primitives after the last step")
+    lowered = lower_to_physical(builder, make_default_physical_layout(builder))
+    counts, time = Counter(), Counter()
+    for p in lowered.primitives:
+        if builder.trace[p.original_index].op != p.opcode:
+            raise AssertionError("original_index does not name the trace primitive")
+        step = names[bisect_right(ends, p.original_index)]
+        counts[steps[step], step] += 1
+        time[steps[step], step] += primitive_latency_ns(p.opcode, len(p.physical_rows))
+    return counts, time, len(builder.trace)
+
+
 def main():
     rows = [(name, d, measure(describe)) for name, d, describe in operations()]
     print("Primitive counts (default-layout lowering) and share of the count")
@@ -215,6 +291,80 @@ def main():
         print(f"{name:22s} {d:>3} " + " ".join(
             f"{by(counts, 1, c):>7} {by(time, 1, c) / 1000:>8.1f} {100 * by(time, 1, c) / total:>5.1f}%"
             for c in cats) + f" {sum(counts.values()):>7} {total / 1000:>8.1f}")
+
+    fp8_rows(variants)
+
+
+def _print_steps(counts, time, stage_order, cat_order):
+    total_time = sum(time.values())
+    for key in sorted(counts, key=lambda k: (stage_order.index(k[0]), cat_order.index(k[1]), -time[k])):
+        print(f"{key[0]:24s} {key[1]:11s} {key[2]:36s} {counts[key]:>7} {time[key] / 1000:>8.1f} "
+              f"{100 * time[key] / total_time:>5.1f}%")
+
+
+def fp8_rows(nvfp4_variants):
+    """E4M3 fused dot product and the MUL+ADD dot product of ``tools/pud_du_generator``
+    (default ``mul-add``: d MULs and d-1 serial ADDs, l0 ``fp8-e4m3-mul`` / ``fp8-e4m3-add``)
+    by the categories of ``nvfp4_dot.CATEGORIES``."""
+    from . import fp8
+
+    by = lambda table, value: sum(v for k, v in table.items() if k[-2] == value)
+    cats = nd.CATEGORIES + ("output copy",)
+    fused = {}
+    for d in (4, 16, 32, 64):
+        tagger = nd.Tagger()
+        counts, time = attributed_cost(fp8_dot_tagged(E4M3, d, tagger), tagger, FP8_DOT_STAGES[-1])
+        assert {k[0] for k in counts} <= set(FP8_DOT_STAGES), "node with no stage"
+        fused[d] = counts, time
+
+    counts, time = fused[64]
+    used = [c for c in cats if by(counts, c)]
+    print("\nE4M3->FP32 fused d=64 by stage and category (majgraph.fp8_dot_product, mark hook); "
+          "primitives / time us")
+    print(f"{'stage':24s} " + " ".join(f"{c:>18}" for c in used) + f" {'total':>18}")
+    for stage in FP8_DOT_STAGES + ("total",):
+        row = {k: v for k, v in counts.items() if stage in ("total", k[0])}
+        trow = {k: v for k, v in time.items() if stage in ("total", k[0])}
+        print(f"{stage:24s} " + " ".join(f"{by(row, c):>8} {by(trow, c) / 1000:>9.1f}" for c in used)
+              + f" {sum(row.values()):>8} {sum(trow.values()) / 1000:>9.1f}")
+    print("\nE4M3->FP32 fused d=64 by step: stage, category, step, primitives, time us, share of the time")
+    _print_steps(counts, time, FP8_DOT_STAGES, cats)
+
+    elementwise = {}
+    for op, build, steps in (("MUL", fp8._build_fp8_mul, FP8_MUL_STEPS),
+                             ("ADD", fp8._build_fp8_add, FP8_ADD_STEPS)):
+        c, t, symbolic = elementwise_cost(build, E4M3, steps)
+        elementwise[op] = c, t
+        print(f"\nE4M3 {op} (fp8-e4m3-{op.lower()}, {symbolic:,} symbolic primitives) by step: "
+              "category, step, primitives, time us, share of the time")
+        _print_steps({(f"E4M3 {op}",) + k: v for k, v in c.items()},
+                     {(f"E4M3 {op}",) + k: v for k, v in t.items()}, (f"E4M3 {op}",), cats)
+
+    def mul_add(d):
+        out_c, out_t = Counter(), Counter()
+        for op, n in (("MUL", d), ("ADD", d - 1)):
+            c, t = elementwise[op]
+            for k in c:
+                out_c[(op,) + k] += n * c[k]
+                out_t[(op,) + k] += n * t[k]
+        return out_c, out_t
+
+    rows = [(name, d, c, t) for name, d, c, t in nvfp4_variants if name != "NVFP4 V2 scaled block"]
+    rows += [("E4M3->FP32 fused", d, *fused[d]) for d in fused]
+    rows += [(f"E4M3 {op}", 1, *elementwise[op]) for op in ("MUL", "ADD")]
+    rows += [("E4M3 MUL+ADD (d/u)", d, *mul_add(d)) for d in (4, 16, 32, 64)]
+    used = [c for c in cats if any(by(c_, c) for _, _, c_, _ in rows)]
+    print("\nBy category: primitives, time us, share of the time; pred = select + predicate "
+          "(share of the time), +sign = select + predicate + sign")
+    print(f"{'operation':22s} {'d/L':>3} " + " ".join(f"{c:>24}" for c in used)
+          + f" {'total':>16} {'pred':>6} {'+sign':>6}")
+    for name, d, c, t in rows:
+        total = sum(t.values())
+        share = lambda *names: 100 * sum(by(t, n) for n in names) / total
+        print(f"{name:22s} {d:>3} " + " ".join(
+            f"{by(c, x):>7} {by(t, x) / 1000:>8.1f} {share(x):>5.1f}%" for x in used)
+            + f" {sum(c.values()):>7} {total / 1000:>8.1f} {share('select', 'predicate'):>5.1f}% "
+            f"{share('select', 'predicate', 'sign'):>5.1f}%")
 
 
 if __name__ == "__main__":

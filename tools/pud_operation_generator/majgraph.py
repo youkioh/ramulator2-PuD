@@ -451,7 +451,7 @@ def fp8_mul_fixed(format_):
     return describe
 
 
-def fixed_to_fp32_bits(graph, bits, factor):
+def fixed_to_fp32_bits(graph, bits, factor, mark=None):
     """Two's-complement fixed point (unit ``2**-factor``) -> binary32, round to nearest even.
 
     Follows ``convert_int128_to_fp32`` of the Intel AMX-FP8 pseudocode
@@ -459,10 +459,14 @@ def fixed_to_fp32_bits(graph, bits, factor):
     bit, round at L/G/sticky (``RndAdd1 = G & (L | sticky)``), then
     ``exp = 127 + Jbit_position - factor + Ovf``. A zero input gives +0.
     The normalization is a binary search over shift distances (as in AritPIM).
+    ``mark(step)``, if given, is called after each step with the step's name
+    (as in ``fp8_mul_fixed_bits``; the graph is unaffected).
     """
+    mark = mark or (lambda step: None)
     width = len(bits)
     sign = bits[-1]
     value = ripple_add(graph, [graph.XOR(bit, sign) for bit in bits], [CONST0] * width, sign)[0]
+    mark("magnitude")
     if width < 26:                               # keep L, G and a sticky position
         value = [CONST0] * (26 - width) + value
     size = len(value)
@@ -474,8 +478,10 @@ def fixed_to_fp32_bits(graph, bits, factor):
         occupied = value[size - step]
         for bit in value[size - step + 1:]:
             occupied = graph.OR(occupied, bit)
+        mark("leading-one search")
         value = [graph.MUX(occupied, value[i], value[i - step]) if i >= step
                  else graph.AND(occupied, value[i]) for i in range(size)]
+        mark("normalization shift")
         kept[step] = occupied
         step //= 2
     nonzero = value[-1]
@@ -485,7 +491,9 @@ def fixed_to_fp32_bits(graph, bits, factor):
     for bit in value[1:size - 25]:
         sticky = graph.OR(sticky, bit)
     round_up = graph.AND(guard, graph.OR(mantissa[0], sticky))
+    mark("rounding decision")
     rounded, overflow = ripple_add(graph, mantissa, [CONST0] * 24, round_up)
+    mark("rounding increment")
     # Jbit_position = (width - 1) - shift, and shift = max_shift - sum(kept steps)
     # in the padded frame of ``size`` bits whose top bit is original bit width-1.
     base = 127 - factor + (width - 1) - max_shift
@@ -494,8 +502,11 @@ def fixed_to_fp32_bits(graph, bits, factor):
     offset = [CONST1 if (base >> i) & 1 else CONST0 for i in range(8)]
     distance = [kept.get(1 << i, CONST0) for i in range(8)]
     exponent = ripple_add(graph, offset, distance, overflow)[0]
+    mark("result exponent")
     exponent = [graph.AND(nonzero, bit) for bit in exponent]
-    return rounded[:23] + exponent + [graph.AND(nonzero, sign)]
+    result = rounded[:23] + exponent + [graph.AND(nonzero, sign)]
+    mark("zero-result mask")
+    return result
 
 
 def fixed_to_fp32(width, factor):
@@ -527,21 +538,29 @@ def int8_dot_product(d):
     return describe
 
 
-def fp8_dot_product(format_, d):
+def fp8_dot_product(format_, d, mark=None):
     """Fused dot product of ``d`` FP8 pairs -> binary32 (``R0..R31``).
 
     Order of the Intel AMX-FP8 ``TDPBF8PS`` family: exact integer products,
     exact integer sum, one conversion to binary32 (round to nearest even).
     The final binary32 add into an existing destination is not included.
+    ``mark(graph, step)``, if given, is called after each step ("inputs", the
+    steps of ``fp8_mul_fixed_bits`` and ``fixed_to_fp32_bits``, and "integer sum";
+    the graph is unaffected).
     """
     from .widening_fp8 import accumulation_steps
 
     def describe(graph):
+        step = (lambda name: mark(graph, name)) if mark else None
         acc = []
         for i, (_, out_width) in enumerate(accumulation_steps(format_, d)):
             q = [graph.input(f"Q{i}_{bit}") for bit in range(format_.total_bits)]
             k = [graph.input(f"K{i}_{bit}") for bit in range(format_.total_bits)]
-            term = fp8_mul_fixed_bits(graph, format_, q, k)
+            if step:
+                step("inputs")
+            term = fp8_mul_fixed_bits(graph, format_, q, k, step)
             acc = accumulate_bits(graph, acc, term, out_width, sign_carry=True)
-        return fixed_to_fp32_bits(graph, acc, 2 * (format_.bias + format_.fraction_bits - 1))
+            if step:
+                step("integer sum")
+        return fixed_to_fp32_bits(graph, acc, 2 * (format_.bias + format_.fraction_bits - 1), step)
     return describe

@@ -131,7 +131,10 @@ def _new_builder(format_):
     return builder
 
 
-def _build_fp8_mul(format_):
+def _build_fp8_mul(format_, mark=None):
+    """``mark(builder, step)``, if given, is called after each step with the
+    step's name (for attributing the trace so far; the trace is unaffected)."""
+    mark = mark or (lambda builder, step: None)
     builder = _new_builder(format_)
     left = [f"A{bit}" for bit in range(format_.total_bits)]
     right = [f"B{bit}" for bit in range(format_.total_bits)]
@@ -142,6 +145,7 @@ def _build_fp8_mul(format_):
 
     builder.stage = f"{format_.name.upper()} MUL.1: sign XOR"
     sign = builder.bit_xor(left[format_.sign_bit], right[format_.sign_bit])
+    mark(builder, "sign XOR")
 
     builder.stage = (
         f"{format_.name.upper()} MUL.2: multiply implicit-one significands"
@@ -151,6 +155,7 @@ def _build_fp8_mul(format_):
         right[:fraction_bits] + [builder.one],
     )
     builder.taps["significand_product"] = product
+    mark(builder, "significand product")
     normalization = product[2 * fraction_bits + 1]
 
     builder.stage = (
@@ -164,6 +169,7 @@ def _build_fp8_mul(format_):
         )
         for bit in range(fraction_bits)
     ]
+    mark(builder, "fraction selection")
 
     builder.stage = (
         f"{format_.name.upper()} MUL.4: add exponents and normalization bit"
@@ -172,6 +178,7 @@ def _build_fp8_mul(format_):
         left_exponent, right_exponent, cin=normalization
     )
     builder.taps["exponent_sum"] = exponent_sum
+    mark(builder, "exponent sum")
 
     builder.stage = f"{format_.name.upper()} MUL.5: subtract exponent bias"
     exponent_sum_width = exponent_bits + 1
@@ -179,20 +186,25 @@ def _build_fp8_mul(format_):
     bias = builder.const(bias_complement, exponent_sum_width)
     adjusted = builder.add(exponent_sum, bias)
     builder.taps["adjusted_exponent"] = adjusted
+    mark(builder, "bias subtraction")
 
     builder.stage = f"{format_.name.upper()} MUL.6: clamp exponent field range"
     nonnegative = adjusted[exponent_bits + 1]
     overflow = builder.bit_and(nonnegative, adjusted[exponent_bits])
+    mark(builder, "overflow flag")
     exponent = [
         builder.bit_or(overflow, builder.bit_and(nonnegative, adjusted[bit]))
         for bit in range(exponent_bits)
     ]
+    mark(builder, "exponent clamp")
 
     builder.stage = f"{format_.name.upper()} MUL.7: mask zero-exponent inputs"
     neither_exponent_zero = builder.bit_and(
         builder.reduce_or(left_exponent), builder.reduce_or(right_exponent)
     )
+    mark(builder, "neither-exponent-zero flag")
     exponent = [builder.bit_and(bit, neither_exponent_zero) for bit in exponent]
+    mark(builder, "zero-exponent mask")
 
     if not format_.finite_only:
         builder.stage = (
@@ -204,11 +216,13 @@ def _build_fp8_mul(format_):
         exponent = [
             builder.bit_or(bit, either_exponent_all_ones) for bit in exponent
         ]
+        mark(builder, "all-ones exponent propagation")
 
     builder.stage = (
         f"{format_.name.upper()} MUL output: export fraction, exponent, and sign"
     )
     builder.export("R", fraction + exponent + [sign])
+    mark(builder, "output copy")
     return builder
 
 
@@ -259,7 +273,9 @@ def _leading_bit_predicates(builder, magnitude):
     return names, predicates
 
 
-def _build_fp8_add(format_):
+def _build_fp8_add(format_, mark=None):
+    """``mark(builder, step)`` as in ``_build_fp8_mul``."""
+    mark = mark or (lambda builder, step: None)
     builder = _new_builder(format_)
     left, right = (
         [f"{operand}{bit}" for bit in range(format_.total_bits)]
@@ -280,9 +296,11 @@ def _build_fp8_add(format_):
         [builder.bit_not(row) for row in right_exponent + [zero]],
         cin=one,
     )[: exponent_bits + 1]
+    mark(builder, "exponent difference")
     branch_names, branch_predicates = _alignment_predicates(
         builder, difference, fraction_bits
     )
+    mark(builder, "alignment predicates")
     builder.taps["exponent_difference_signed"] = difference
     builder.taps.update(
         {name: [predicate] for name, predicate in zip(branch_names, branch_predicates)}
@@ -319,6 +337,7 @@ def _build_fp8_add(format_):
         ],
         aligned_width,
     )
+    mark(builder, "alignment selection")
     common_exponent = builder.case_select(
         [
             (predicate, alternative[2])
@@ -326,6 +345,7 @@ def _build_fp8_add(format_):
         ],
         exponent_bits,
     )
+    mark(builder, "common exponent selection")
     builder.taps.update(
         aligned_left=aligned_left,
         aligned_right=aligned_right,
@@ -342,22 +362,26 @@ def _build_fp8_add(format_):
         aligned_right + [zero], right[format_.sign_bit]
     )
     builder.taps.update(signed_left=signed_left, signed_right=signed_right)
+    mark(builder, "operand two's complement")
 
     builder.stage = f"{format_.name.upper()} ADD.4: add signed significands"
     signed_sum = builder.add(signed_left, signed_right)[: aligned_width + 1]
     sign = signed_sum[-1]
     builder.taps["signed_sum"] = signed_sum
+    mark(builder, "significand add")
 
     builder.stage = (
         f"{format_.name.upper()} ADD.5: obtain sign and absolute magnitude"
     )
     magnitude = builder.conditional_twos_complement(signed_sum, sign)[:aligned_width]
     builder.taps.update(result_sign=[sign], magnitude=magnitude)
+    mark(builder, "sum magnitude")
 
     builder.stage = f"{format_.name.upper()} ADD.6: detect leading magnitude bit"
     normalization_names, normalization_predicates = _leading_bit_predicates(
         builder, magnitude
     )
+    mark(builder, "leading-bit predicates")
     builder.taps.update(
         {
             name: [predicate]
@@ -381,6 +405,7 @@ def _build_fp8_add(format_):
         fraction_cases.append((predicate, fraction))
     fraction_cases.append((normalization_predicates[-1], [zero] * fraction_bits))
     fraction = builder.case_select(fraction_cases, fraction_bits)
+    mark(builder, "fraction selection")
 
     builder.stage = (
         f"{format_.name.upper()} ADD.8: apply normalization exponent adjustment"
@@ -397,15 +422,20 @@ def _build_fp8_add(format_):
         )
     delta_cases.append((normalization_predicates[-1], [zero] * exponent_width))
     exponent_delta = builder.case_select(delta_cases, exponent_width)
+    mark(builder, "exponent delta selection")
     exponent = builder.add(
         common_exponent + [zero, zero], exponent_delta
     )[:exponent_width]
+    mark(builder, "exponent delta add")
     nonzero = builder.bit_not(normalization_predicates[-1])
+    mark(builder, "nonzero flag")
     exponent = [builder.bit_and(nonzero, row) for row in exponent]
+    mark(builder, "zero-result mask")
     builder.taps.update(fraction=fraction, exponent_signed=exponent)
 
     builder.stage = f"{format_.name.upper()} ADD output: export candidate fields"
     builder.export("R", fraction + exponent[:exponent_bits] + [sign])
+    mark(builder, "output copy")
     return builder
 
 

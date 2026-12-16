@@ -211,6 +211,36 @@ class CircuitTests(unittest.TestCase):
             self.assertTrue(all(count >= 20 for count in differs), (length, differs))
 
 
+class AttributionTests(unittest.TestCase):
+    """The FP8 ``mark`` hooks leave the circuits unchanged and attribute every primitive."""
+
+    def test_fp8_hooks_and_totals(self):
+        from pud_operation_generator import fp8, nvfp4_report as report
+        from pud_operation_generator.fp8 import E4M3
+
+        plain, marked = mg.Graph(), mg.Graph()
+        outputs = mg.fp8_dot_product(E4M3, 4)(plain)
+        tagger = nd.Tagger()
+        self.assertEqual(report.fp8_dot_tagged(E4M3, 4, tagger)(marked), outputs)
+        self.assertEqual(marked.nodes, plain.nodes)
+        tagger = nd.Tagger()
+        counts, _ = report.attributed_cost(report.fp8_dot_tagged(E4M3, 4, tagger), tagger,
+                                           "conversion to binary32")
+        whole = report.measure(mg.fp8_dot_product(E4M3, 4))
+        self.assertEqual(sum(counts.values()), sum(whole["counts"].values()))
+        self.assertEqual({k[0] for k in counts} - set(report.FP8_DOT_STAGES), set())
+        for build, steps in ((fp8._build_fp8_mul, report.FP8_MUL_STEPS),
+                             (fp8._build_fp8_add, report.FP8_ADD_STEPS)):
+            seen = []
+            builder = build(E4M3, lambda b, step: seen.append(step))
+            self.assertEqual(builder.trace, build(E4M3).trace)
+            self.assertEqual(set(seen) - set(steps), set())
+            counts, _, symbolic = report.elementwise_cost(build, E4M3, steps)
+            self.assertEqual(symbolic, len(builder.trace))
+            lowered = report.lower_to_physical(builder, report.make_default_physical_layout(builder))
+            self.assertEqual(sum(counts.values()), len(lowered.primitives))
+
+
 def _alternative(case, round_down, cancelled_is_zero):
     terms = ref.terms(*case)
     if cancelled_is_zero:
