@@ -26,7 +26,9 @@ Status: Working investigation (snapshot 2026-12-16)
     [lit] 수치는 저자들의 모델 추정치입니다.
   - **[est]**: 명시한 가정 위에 세운 시스템 수준 parametric 추정입니다
     (13절). 시뮬레이션이 아닙니다.
-- 여기서 사용한 프로토타입 회로, 생성기, 검사기는 repository에 포함되어 있지
+- 여기서 사용한 프로토타입 생성기, 검사기, 시뮬레이션 harness는
+  [`experiments/fp_accumulation/`](../../../../experiments/fp_accumulation/)에 있습니다. 그 README에 script와 절의
+  대응이 정리되어 있습니다. 탐색용 코드이며 생성기나 시뮬레이터를 바꾸지
   않습니다.
 
 ## 1. 현재 FP ADD와 predication 비용
@@ -671,7 +673,7 @@ accepted placement가 아닙니다(15절).
 ## 13. CPU, GPU 대비 시스템 수준 추정 **[est]**
 
 이 절은 column 내부 masked 설계가 FP8 GEMV에서 host 프로세서와 경쟁할 수
-있는지 추정합니다. parametric 모델이며(`ridge.py`, repository에 없음),
+있는지 추정합니다. parametric 모델이며(`experiments/fp_accumulation/ridge.py`),
 Ramulator에서 온 값은 DDR4 `t_j`뿐입니다.
 
 **가정**

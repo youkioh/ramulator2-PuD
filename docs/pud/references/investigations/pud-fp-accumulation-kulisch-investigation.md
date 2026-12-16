@@ -22,8 +22,9 @@ Status: Working investigation (snapshot 2026-12-16)
     marked [lit] are the authors' modeled estimates unless stated otherwise.
   - **[est]**: a parametric system-level estimate built on stated assumptions
     (Section 13). It is not a simulation.
-- The prototype circuits, generators and checkers used here are not in the
-  repository.
+- The prototype generators, checkers and simulation harnesses used here are
+  in [`experiments/fp_accumulation/`](../../../../experiments/fp_accumulation/). Its README maps scripts to sections. They are
+  exploration code: they change neither the generators nor the simulator.
 
 ## 1. Current FP ADD and its predication cost
 
@@ -645,7 +646,7 @@ Findings:
 
 This section estimates whether the column-internal masked designs can compete
 with a host processor on FP8 GEMV. It is a parametric model
-(`ridge.py`, not in the repository). Only the DDR4 `t_j` values come from
+(`experiments/fp_accumulation/ridge.py`). Only the DDR4 `t_j` values come from
 Ramulator.
 
 **Assumptions.**
