@@ -27,6 +27,10 @@ TRANSFER_ORDERS = ("instance", "row")
 DOT_MODES = ("mul-add", "fused")
 FUSED_FORMATS = ("int8", "fp8-e4m3", "fp8-e5m2")
 FUSED_PS_BITS = 32
+# Primitive sequence of the fused dot product: "unoptimized" (majgraph.compile_circuit, default)
+# or "baseline" (tools.pud_operation_generator.baseline: prior-work copy reductions). Set before
+# the first layout is built; the fused builders are cached.
+FUSED_PIPELINE = "unoptimized"
 # W §3: pud_subarray_set_max permits these; larger powers of two need the ideal flag.
 PAGE_K = (1, 2, 4, 8, 16)
 BURST_BYTES = 64
@@ -163,7 +167,15 @@ def fused_dot_builder(fmt, d):
         describe = majgraph.int8_dot_product(d)
     else:
         describe = majgraph.fp8_dot_product({"fp8-e4m3": E4M3, "fp8-e5m2": E5M2}[fmt], d)
-    builder, _ = majgraph.compile_circuit(describe)
+    if FUSED_PIPELINE == "baseline":
+        from tools.pud_operation_generator import baseline
+        blocks = []
+        if fmt != "int8":       # MAJ-node reduction per step of the floating-point operation
+            describe = majgraph.fp8_dot_product({"fp8-e4m3": E4M3, "fp8-e5m2": E5M2}[fmt], d,
+                                                lambda graph, step: blocks.append(len(graph.nodes)))
+        builder, _ = baseline.compile_baseline(describe, blocks=blocks)
+    else:
+        builder, _ = majgraph.compile_circuit(describe)
     expected = {f"{op}{i}_{bit}" for op in "QK" for i in range(d) for bit in range(8)}
     if set(builder.inputs) != expected or len(builder.outputs["R"]) != FUSED_PS_BITS:
         raise LayoutError("fused dot product does not have the Q/K inputs and 32 result rows")

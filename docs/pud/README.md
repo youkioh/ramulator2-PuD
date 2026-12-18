@@ -74,6 +74,10 @@ paths (each affected one carries a dated scope note).
 Technical source material. Not project decisions.
 
 - [pud-primitives](references/pud-primitives.md) — PuD primitive overview.
+- [pud-fused-dot-baseline-generation](references/pud-fused-dot-baseline-generation.md) —
+  how the baseline primitive sequence of the fused dot product is generated
+  (SIMDRAM Step 1/2, Amarù et al. Algorithm 1, PRADA MAJ5), with graphs,
+  sequences, and measured results (Korean).
 - [ddr4-pud-timing-reference](references/ddr4-pud-timing-reference.md) — DDR4 PuD timing.
 - [mimdram-geometry](references/mimdram-geometry.md) — MIMDRAM geometry.
 - [mimdram-inter-column-data-movement](references/mimdram-inter-column-data-movement.md) — MIMDRAM LC/GB movement.

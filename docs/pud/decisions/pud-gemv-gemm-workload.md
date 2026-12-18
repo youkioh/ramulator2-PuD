@@ -376,8 +376,22 @@ element-wise MUL and ADD. Element-wise ADD and MUL remain the PRADA-derived
   order and copies every operand before each node, and the existing interval
   allocator. A full adder is emitted as PRADA's sequence (multi-destination
   RowCopy, TRA, NOT-and-copy, 5RA). The pipeline applies no further
-  optimization; it is the baseline against which RowCopy reduction is
-  measured.
+  optimization.
+- *Baseline (accepted 2026-12-18).* The baseline against which this
+  project's optimizations are measured applies the reductions that prior
+  work already provides, and nothing else
+  ([`baseline.py`](../../../tools/pud_operation_generator/baseline.py),
+  `compile_baseline`): the MAJ-node reduction of SIMDRAM Step 1 (Algorithm 1
+  of Amarù et al.), run on each step of the floating-point operation
+  separately; PRADA's MAJ5 full-adder sum and NOT-and-copy; and the RowCopy
+  reductions of SIMDRAM Step 2, applied only as far as they do not raise the
+  number of simultaneously live rows. "No optimization" means none of this
+  project's own; prior work is not left out. The stages, the choices the
+  sources leave open, the differences from SIMDRAM (six compute rows, DCC
+  rows, coalescing case 2 are not carried over) and the measured results are
+  in [pud-fused-dot-baseline-generation](../references/pud-fused-dot-baseline-generation.md).
+  The unreduced pipeline above remains `majgraph.compile_circuit` and the
+  default of every existing profile and workload.
 - *Temporary rows.* Because the whole dot product is one primitive sequence,
   there is no separate macro-level temporary-row class: product and
   running-sum rows are temporaries of the operation, and the result rows may

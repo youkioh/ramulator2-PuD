@@ -153,18 +153,36 @@ _XOR3 = {0x96: 0, 0x69: 1}
 _XOR2 = {0b0110: 0, 0b1001: 1}
 
 
-def rewrite(graph, outputs):
-    """Stage 2: node reduction and MAJ5 substitution. Returns (new graph, new outputs)."""
+def rewrite(graph, outputs, matchers=("maj3", "xor3", "xor2", "and2"), carry="first"):
+    """Stage 2: node reduction and MAJ5 substitution. Returns (new graph, new outputs).
+
+    ``matchers`` is the order in which the functions of a node are tried. An XOR of three
+    signals becomes MAJ5(x, y, z, !m, !m) with m a MAJ3 over the same signals; when the graph
+    has several such MAJ3 nodes (different input polarities), ``carry`` selects the first one
+    ("first") or the one with the most uses ("shared": the carry of a full adder, which the
+    next bit also uses, rather than a node that only the sum uses; ties: the one with the
+    fewest inverted inputs)."""
     cuts = _cuts(graph)
     new = Graph()
     new.origin = [0]        # new node -> the original node whose rewrite created it
     mapped = {0: CONST0}
 
-    carry_polarity = {}     # leaf set -> input polarities of the MAJ3 found over it
+    uses = [0] * len(graph.nodes)
+    if carry == "shared":
+        for node in graph.reachable(outputs):
+            if graph.nodes[node][0] == "maj":
+                for lit in graph.nodes[node][1]:
+                    uses[lit >> 1] += 1
+        for lit in outputs:
+            uses[lit >> 1] += 1
+    carry_polarity, carry_uses = {}, {}     # leaf set -> input polarities of the MAJ3 over it
     for node, record in enumerate(graph.nodes[1:], start=1):
         for leaves, table in cuts[node].items():
             if len(leaves) == 3 and table in _MAJ3:
-                carry_polarity.setdefault(leaves, _MAJ3[table][:3])
+                polarity = _MAJ3[table][:3]
+                rank = (uses[node], -sum(polarity)) if carry == "shared" else 0
+                if leaves not in carry_polarity or rank > carry_uses[leaves]:
+                    carry_polarity[leaves], carry_uses[leaves] = polarity, rank
 
     def xor_as_maj5(lits, polarity=(0, 0, 0)):
         """XOR of ``lits`` as MAJ5(x, y, z, !m, !m), m = MAJ3(x, y, z) kept a positive literal."""
@@ -191,7 +209,7 @@ def rewrite(graph, outputs):
             if choice is not None:
                 break
         if choice is None:
-            for matcher in ("maj3", "xor3", "xor2", "and2"):
+            for matcher in matchers:
                 for leaves, table in candidates:
                     lits = [mapped[leaf] for leaf in leaves]
                     if matcher == "maj3" and len(leaves) == 3 and table in _MAJ3:
